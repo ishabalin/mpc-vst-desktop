@@ -532,9 +532,10 @@ static void test_window(plug_t *pl, const char *so_path) {
  * the window's content view, a few run-loop turns, a click on the page tab and then on the radio button (sent to the window
  * as AppKit's event loop would), which must reach the host as one edit, removed(), released. The first round also checks
  * the view draws the page and follows a value changed through process(), that a drag on the first page's first knob moves
- * it, and that the click's edit, sent back through process() as a DAW does, sets the parameter. Not covered:
- * acceptsFirstMouse: (this window never becomes key, and AppKit delivers its first click either way). Built as
- * Objective-C (ARC) by tools/test_vst3.sh on macOS. */
+ * it, as do a mouse wheel notch and a trackpad's points adding up to one, and that the click's edit, sent back through
+ * process() as a DAW does, sets the parameter. Not covered: acceptsFirstMouse: (this window never becomes key, and AppKit
+ * delivers its first click either way); natural scrolling and trackpad momentum (sendEvent: drops momentum events that
+ * follow no real gesture). Built as Objective-C (ARC) by tools/test_vst3.sh on macOS. */
 #import <Cocoa/Cocoa.h>
 static void turns(int n) {   /* run the main run loop for n × 10 ms */
     for (int i = 0; i < n; i++) @autoreleasepool { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]; }
@@ -543,6 +544,24 @@ static void mouse(NSWindow *w, NSEventType type, double x, double y) {   /* in s
     [w sendEvent:[NSEvent mouseEventWithType:type location:NSMakePoint(x, w.contentView.bounds.size.height - y) modifierFlags:0
                                    timestamp:[NSProcessInfo processInfo].systemUptime windowNumber:w.windowNumber
                                      context:nil eventNumber:0 clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1]];
+}
+/* The wheel at (x, y) in skin pixels from the window's top left: d lines (a mouse wheel's notches) or, precise, d points (a
+ * trackpad's), up > 0, natural scrolling off. NSEvent has no factory for scroll events and a CGEvent made as one has no
+ * window (sendEvent: drops it), so this takes a mouse event made for the window and makes it a scroll event, with the
+ * fields AppKit reads for deltaY and scrollingDeltaY copied from one CoreGraphics made. */
+static void scroll(NSWindow *w, int precise, int d, double x, double y) {
+    NSEvent *m = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(x, w.contentView.bounds.size.height - y)
+                               modifierFlags:0 timestamp:[NSProcessInfo processInfo].systemUptime windowNumber:w.windowNumber
+                                     context:nil eventNumber:0 clickCount:0 pressure:0];
+    CGEventRef cg = CGEventCreateCopy(m.CGEvent);
+    CGEventRef sc = CGEventCreateScrollWheelEvent(NULL, precise ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 1, d);
+    CGEventSetType(cg, kCGEventScrollWheel);
+    const CGEventField fs[] = { kCGScrollWheelEventDeltaAxis1, kCGScrollWheelEventIsContinuous,
+                                kCGScrollWheelEventFixedPtDeltaAxis1, kCGScrollWheelEventPointDeltaAxis1 };
+    for (int k = 0; k < 4; k++) CGEventSetIntegerValueField(cg, fs[k], CGEventGetIntegerValueField(sc, fs[k]));
+    [w sendEvent:[NSEvent eventWithCGEvent:cg]];
+    CFRelease(sc);
+    CFRelease(cg);
 }
 static void click(NSWindow *w, double x, double y) {
     mouse(w, NSEventTypeLeftMouseDown, x, y);
@@ -592,7 +611,7 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
     fake_handler_t fh = { &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
     pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
     int rounds = 0, follow_ms = -1, clicked = 0, dragged = -1;
-    double lit = -1, drag_from = 0, drag_to = 0, click_set = -1;
+    double lit = -1, drag_from = 0, drag_to = 0, click_set = -1, wheel_line = -1, wheel_px = -1;
     for (; rounds < 20; rounds++) @autoreleasepool {
         void *view = pl->e->createView(pl->ctrl, "editor");
         const PlugViewVtbl *v = VT(PlugViewVtbl, view);
@@ -653,6 +672,28 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
                       "ending at %g (want 1 / 2 or more / 1, about 0.2 %s)", t.dp, drag_from, fh.begins, fh.edits, fh.ends,
                       fh.id, drag_to, dir < 0 ? "higher" : "lower");
                 turns(2);
+                /* The wheel on the same knob (the engine still has drag_from: the fake handler keeps the drag's edits):
+                 * a mouse wheel notch is one step, one whole edit; a trackpad's 6 points are not a notch yet, and 6 more
+                 * make one (PT_PER_NOTCH 10), the same step again. */
+                ParameterInfo pi;
+                int steps = pl->e->getParameterInfo(pl->ctrl, t.dp, &pi) == kResultOk && pi.id == (uint32_t)t.dp ? pi.stepCount : -1;
+                double want = fmin(1, fmax(0, drag_from - dir * (steps > 0 ? 1.0 / steps : 0.01)));
+                fh = (fake_handler_t){ &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+                scroll(win, 0, -dir, t.dx, t.dy + 44);
+                wheel_line = fh.value;
+                CHECK(fh.begins == 1 && fh.edits == 1 && fh.ends == 1 && fh.id == (uint32_t)t.dp && fabs(wheel_line - want) < 1e-6,
+                      "editor (Cocoa): a wheel notch on parameter %d (at %g, %d steps) gave %d begin / %d perform / %d end "
+                      "on %u = %g (want 1/1/1 = %g)", t.dp, drag_from, steps, fh.begins, fh.edits, fh.ends, fh.id, wheel_line, want);
+                fh = (fake_handler_t){ &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+                scroll(win, 1, -dir * 6, t.dx, t.dy + 44);
+                int early = fh.edits;
+                scroll(win, 1, -dir * 6, t.dx, t.dy + 44);
+                wheel_px = fh.value;
+                CHECK(!early && fh.begins == 1 && fh.edits == 1 && fh.ends == 1 && fabs(wheel_px - want) < 1e-6,
+                      "editor (Cocoa): 6 + 6 trackpad points on parameter %d gave %d edits after the first 6 and then %d "
+                      "begin / %d perform / %d end = %g (want 0, then 1/1/1 = %g)", t.dp, early, fh.begins, fh.edits,
+                      fh.ends, wheel_px, want);
+                turns(2);
             }
         }
         if (t.p >= 0) {   /* the page's tab, then the button: one whole edit, through the host */
@@ -683,7 +724,8 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
     if (follow_ms >= 0) printf(", parameter %d changed through process() shown within %d ms", t.vp, follow_ms);
     else if (follow_ms == -2) printf(", parameter %d changed through process() not shown", t.vp);
     else printf(", no value readout on page 1");
-    if (dragged >= 0) printf(", a drag moved parameter %d from %g to %g in %d edits", t.dp, drag_from, drag_to, dragged);
+    if (dragged >= 0) printf(", a drag moved parameter %d from %g to %g in %d edits, a wheel notch to %g, 12 trackpad points "
+                             "to %g", t.dp, drag_from, drag_to, dragged, wheel_line, wheel_px);
     else printf(", no knob on page 1");
     if (t.p >= 0) printf(", a click on page %d reached the host in %d of %d rounds and set parameter %d to %g\n", t.tab + 1,
                          clicked, rounds, t.p, click_set);

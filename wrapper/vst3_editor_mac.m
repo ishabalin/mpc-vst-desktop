@@ -18,6 +18,7 @@
 @public
     struct mpc_view *ed;   /* not owned: the editor's view outlives this one (mac_detach() comes from its removed()) */
     NSTimer *timer;        /* the ticks, from mac_attach() to mac_detach() */
+    double wheel_sum;      /* wheel notches not yet stepped (scrollWheel:) */
 }
 @end
 
@@ -37,6 +38,27 @@
 - (void)mouseDown:(NSEvent *)e { [self mouse:MPC_ED_DOWN event:e]; }
 - (void)mouseDragged:(NSEvent *)e { [self mouse:MPC_ED_DRAG event:e]; }
 - (void)mouseUp:(NSEvent *)e { [self mouse:MPC_ED_UP event:e]; }
+
+/* The wheel steps the control under the pointer once per whole notch. A mouse wheel's deltas are in lines (a notch is one,
+ * or more when the system accelerates it); a trackpad's or Magic Mouse's are in points, PT_PER_NOTCH to a notch. The
+ * deltas add up until they make a whole notch; a turn the other way starts again from zero, and so does a new trackpad
+ * gesture. Momentum after the fingers lift is ignored, so a knob stops when the fingers do. "Up" is the device's: with
+ * natural scrolling the system inverts the deltas and says so (isDirectionInvertedFromDevice), and that is undone, so the
+ * wheel turned away from the user, or two fingers pushed up, raise the value either way. */
+#define PT_PER_NOTCH 10.0
+- (void)scrollWheel:(NSEvent *)e {
+    if (!ed || e.momentumPhase != NSEventPhaseNone) return;
+    if (e.phase == NSEventPhaseBegan || e.phase == NSEventPhaseMayBegin) wheel_sum = 0;
+    double d = e.scrollingDeltaY / (e.hasPreciseScrollingDeltas ? PT_PER_NOTCH : 1.0);
+    if (e.isDirectionInvertedFromDevice) d = -d;
+    if (d * wheel_sum < 0) wheel_sum = 0;
+    wheel_sum += d;
+    int n = (int)wheel_sum;   /* towards zero: the rest waits for more */
+    if (!n) return;
+    wheel_sum -= n;
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    mpc_ed_wheel(ed, p.x, p.y, n);
+}
 
 /* The back buffer at 1x: cairo's RGB24 is 32-bit native-endian xRGB, which CoreGraphics reads as little-endian, alpha
  * (skipped) first. The image is a copy, made under the editor's lock; the context is flipped (isFlipped), so the image is

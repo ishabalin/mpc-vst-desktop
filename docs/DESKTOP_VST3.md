@@ -99,7 +99,7 @@ and text from the engine, as the device does. It is built in when the port's ski
 X11 are installed (`pkg-config cairo freetype2 x11`). On macOS cairo and FreeType are enough (Homebrew), with Cocoa for the
 window. The macOS window layer is in progress (2026-12-06): it accepts `NSView`, shows the page at 1x, follows value
 changes (a 33 ms `NSTimer` on the main run loop, in the common modes) and takes clicks and drags (edits go to the host with
-`performEdit`, on the main thread), but has no mouse wheel yet; `--shots` draws as on Linux.
+`performEdit`, on the main thread) and the wheel; `--shots` draws as on Linux.
 
 - **Skin.** `tools/desktop_skin.py` flattens `TUI.json` into `Contents/Resources/skin/desktop.skin`: one line per image,
   filmstrip, button, label and touch area, in drawing order. It copies the images next to it, and the build adds the
@@ -115,7 +115,9 @@ changes (a 33 ms `NSTimer` on the main run loop, in the common modes) and takes 
   - toggles flip
   - momentary buttons are held while pressed
   - knobs and sliders drag vertically (300 px for the whole range, in steps for stepped parameters)
-  - the wheel nudges a control
+  - the wheel nudges a control: a step per notch for a stepped parameter, 1 % otherwise. On macOS a mouse wheel's notch
+    is a line; a trackpad's or Magic Mouse's points add up, 10 to a notch. Momentum after the fingers lift is ignored, and
+    up is the device's (natural scrolling is undone), so turning the wheel away or pushing two fingers up raises a value.
   - a popup field opens its list; picking an option closes it
 - **Host.** It is an X11 view (`X11EmbedWindowID`) in a child window of the host's, with its own X connection. Events and a
   33 ms redraw timer go through the host's `IRunLoop`, as the VST3 rule on Linux requires.
@@ -159,10 +161,13 @@ changes (a 33 ms `NSTimer` on the main run loop, in the common modes) and takes 
   changes the parameter of the first page's first value readout through `process()`, as automation does: within 500 ms of
   run-loop turns the view's pixels must change (the timer's ticks), and once the value is set back they must match the
   first ones again. It then drags the first page's first knob by 60 skin pixels: one `beginEdit`, `performEdit`s, one
-  `endEdit`, about 0.2 of the range. Each round then clicks a page tab and a list option, sent to the window as AppKit's
-  event loop would: one `beginEdit`/`performEdit`/`endEdit` each round, and in the first the value must move once
+  `endEdit`, about 0.2 of the range. A wheel notch on that knob must be one whole edit of one step, and so must 6 + 6
+  trackpad points, with no edit after the first 6. (Scroll events are made from a mouse event for the window, with the
+  scroll fields of one CoreGraphics made: a scroll `CGEvent` alone has no window, so `sendEvent:` drops it.) Each round
+  then clicks a page tab and a list option, sent to the window as AppKit's event loop would: one `beginEdit`/`performEdit`/`endEdit` each round, and in the first the value must move once
   `process()` runs. `removed()` must take the child view away. Not covered: `acceptsFirstMouse:` (the test window never
-  becomes key and the app never activates, so AppKit delivers the first click either way); that is a DAW check
+  becomes key and the app never activates, so AppKit delivers the first click either way), natural scrolling, and trackpad
+  momentum (`sendEvent:` drops momentum events that follow no real gesture); those are DAW checks
 
 `--shots <dir>` also writes every page as the editor draws it to `<dir>/page<N>.png`, after the audio and MIDI tests so
 readouts show something. The folder is created if missing, and no page drawn is a failure. Use it to look over a skin

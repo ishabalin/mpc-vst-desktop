@@ -459,13 +459,15 @@ static void unpress(view_t *v) {
     if (v->press_param >= 0) { ui_set(v, v->press_param, 0, 2); v->press_param = -1; }
 }
 
-static void wheel(view_t *v, double px, double py, int up) {
-    if (py < TAB_H) return;
+/* n wheel notches over the control at (px, py), up (n > 0) raising it: a step each for a stepped parameter, 1 % each
+ * otherwise; one whole edit */
+static void wheel(view_t *v, double px, double py, int n) {
+    if (py < TAB_H || !n) return;
     const item_t *it = hit_at(v, px, py - TAB_H);
     if (!it || it->param < 0 || it->param >= NPARAMS || popup_is(it->param)) return;
     int p = it->param, steps = param_steps(p);
     if (it->mode != HIT_DRAG && steps == 0) return;
-    double step = steps > 0 ? 1.0 / steps : 0.01, val = clamp01(get_norm(v->w, p) + (up ? step : -step));
+    double step = steps > 0 ? 1.0 / steps : 0.01, val = clamp01(get_norm(v->w, p) + n * step);
     ui_set(v, p, val, 3);
 }
 
@@ -559,7 +561,7 @@ static void win_detach(view_t *v) {
 }
 static void win_resize(view_t *v) { mac_resize(v->win, v->width, v->height); }
 static void win_invalidate(view_t *v) { mac_invalidate(v->win); }
-static void win_events(view_t *v) { (void)v; (void)wheel; }   /* input comes as calls: mpc_ed_mouse() */
+static void win_events(view_t *v) { (void)v; }   /* input comes as calls: mpc_ed_mouse(), mpc_ed_wheel() */
 void mpc_ed_tick(view_t *v) { tick(v); }
 void mpc_ed_mouse(view_t *v, int what, double x, double y) {
     pthread_mutex_lock(&v->lock);
@@ -569,6 +571,13 @@ void mpc_ed_mouse(view_t *v, int what, double x, double y) {
     else unpress(v);
     pthread_mutex_unlock(&v->lock);
     tick(v);   /* show the edit now, not at the next timer tick */
+}
+void mpc_ed_wheel(view_t *v, double x, double y, int notches) {
+    pthread_mutex_lock(&v->lock);
+    double s = v->scale > 0 ? v->scale : 1;
+    wheel(v, x / s, y / s, notches);
+    pthread_mutex_unlock(&v->lock);
+    tick(v);
 }
 int mpc_ed_back(view_t *v, const uint8_t **data, int *width, int *height, int *stride) {
     pthread_mutex_lock(&v->lock);
