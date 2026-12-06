@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Offline test of a port's VST3 build (tools/build_vst3.sh), before loading it in a DAW:
-#   tools/test_vst3.sh path/to/vst.json [--passthrough] [--shots <dir>]
+#   tools/test_vst3.sh path/to/vst.json [--passthrough] [--shots <dir>]   (the --shots folder is created if missing)
 # Builds the bundle with ASan/UBSan (build/vst3-san), then loads it with tools/vst3_host_test.c: interfaces, parameters, audio
 # at 44.1/48/96 kHz, latency, bypass and state. --passthrough: the port is an effect that passes audio through unchanged
 # (an analyser), so its output must equal its input delayed by the reported latency. With VST3_VALIDATOR set to Steinberg's
@@ -15,6 +15,7 @@ MV="$(cd "${MPC_VST_PLUGINS:-$HERE/mpc-vst-plugins}" && pwd)"
 [ -f "$MV/tools/gen_vst.py" ] || { echo "mpc-vst-plugins not found at $MV: run git submodule update --init, or set MPC_VST_PLUGINS" >&2; exit 1; }
 CFG="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 eval "$(python3 "$MV/tools/gen_vst.py" "$CFG" --shell)"
+for a in "${@:2}"; do [ "${prev:-}" != --shots ] || mkdir -p "$a"; prev="$a"; done   # the --shots folder, if missing
 if [ "${VST3_TARGET:-}" = windows ]; then
   "$HERE/tools/build_vst3.sh" "$CFG" | grep -v '^exported'
   D="$ROOT/$PORT/build/vst3"

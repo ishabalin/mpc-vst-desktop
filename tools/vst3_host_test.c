@@ -525,6 +525,7 @@ static void test_editor(plug_t *pl, void *so, const char *shots) {
         snprintf(path, sizeof path, "%s/page%d.png", shots, n + 1);
         if (!snap(pl->comp, n, path)) break;
     }
+    CHECK(n > 0, "editor: no page drawn to %s (does the folder exist?)", shots);
     printf("editor: %d pages drawn to %s\n", n, shots);
 }
 

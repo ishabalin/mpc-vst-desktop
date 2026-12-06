@@ -147,7 +147,8 @@ X11 are installed (`pkg-config cairo freetype2 x11`).
   - `removed()` must unregister from the run loop and destroy the window
 
 `--shots <dir>` also writes every page as the editor draws it to `<dir>/page<N>.png`, after the audio and MIDI tests so
-readouts show something. Use it to look over a skin without a DAW.
+readouts show something. The folder is created if missing, and no page drawn is a failure. Use it to look over a skin
+without a DAW.
 
 `tools/compare_shots.py <a> <b> [--diff <dir>]` (Pillow) compares two such folders. Without `--diff`, the pages must
 match in count, size and every pixel, or it exits 1: use it for a change that must not alter the drawing, with both runs
