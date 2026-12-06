@@ -230,7 +230,20 @@ static void draw_image(cairo_t *cr, cairo_surface_t *im, double x, double y, dou
     cairo_restore(cr);
 }
 
-static void draw_text(skin_t *s, cairo_t *cr, const item_t *it, const char *text) {
+/* A line wider than its box is fitted as MPC fits a label (JUCE's drawFittedText on one line, inside the label's default
+ * border of LABEL_PAD on each side): squeezed horizontally, to MIN_HSCALE of its width at most; if it still doesn't fit, the
+ * end is cut where "..." (unsqueezed) still fits, and the dots follow it (RMXXXL's FILTER readout, 82 px: "LPF 40 Hz" shows
+ * as "LPF 40 ...", as on the device). Text that fits is placed in the whole box, as before. */
+#define MIN_HSCALE 0.7
+#define LABEL_PAD 5
+
+static double text_advance(cairo_t *cr, const char *text) {
+    cairo_text_extents_t te;
+    cairo_text_extents(cr, text, &te);
+    return te.x_advance;
+}
+
+static void draw_text(skin_t *s, cairo_t *cr, const item_t *it, const char *text, int pad) {
     if (!text[0]) return;
     cairo_save(cr);
     cairo_rectangle(cr, it->x, it->y, it->w, it->h);
@@ -239,15 +252,50 @@ static void draw_text(skin_t *s, cairo_t *cr, const item_t *it, const char *text
     else cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, it->style ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, it->size * s->font_ratio[it->style]);
     cairo_font_extents_t fe;
-    cairo_text_extents_t te;
     cairo_font_extents(cr, &fe);
-    cairo_text_extents(cr, text, &te);
-    double x = it->just == 1 ? it->x + (it->w - te.x_advance) / 2 : it->just == 2 ? it->x + it->w - te.x_advance : it->x;
+    char line[256];
+    snprintf(line, sizeof line, "%s", text);
+    double width = text_advance(cr, line), hs = 1, dx = 0, bx = it->x, bw = it->w;
+    int ndots = 0;
+    if (width > it->w - 2 * pad && it->w > 2 * pad) {
+        bx += pad;   /* from here on the text goes in the box inside the border */
+        bw -= 2 * pad;
+        hs = fmax(MIN_HSCALE, bw / width);
+        if (width * hs - 0.5 > bw) {
+            /* drop characters from the end until the next one's start plus three dots is inside the box */
+            dx = text_advance(cr, ".");
+            size_t n = strlen(line);
+            double start = 0;
+            while (n > 0) {
+                do n--; while (n > 0 && (line[n] & 0xc0) == 0x80);   /* back to the start of a UTF-8 character */
+                line[n] = 0;
+                start = text_advance(cr, line) * hs;
+                if (start + 3 * dx <= bw) break;
+            }
+            for (double xo = start; ndots < 3; ) { ndots++; xo += dx; if (xo > bw) break; }
+            width = start + ndots * dx;
+        } else width *= hs;
+    }
+    double x = it->just == 1 ? bx + (bw - width) / 2 : it->just == 2 ? bx + bw - width : bx;
     double y = it->y + it->h / 2.0 + (fe.ascent - fe.descent) / 2;
     uint32_t c = it->colour;
     cairo_set_source_rgba(cr, ((c >> 16) & 255) / 255.0, ((c >> 8) & 255) / 255.0, (c & 255) / 255.0, ((c >> 24) & 255) / 255.0);
-    cairo_move_to(cr, x, y);
-    cairo_show_text(cr, text);
+    if (hs == 1) {
+        cairo_move_to(cr, x, y);
+        cairo_show_text(cr, line);
+    } else {
+        cairo_save(cr);
+        cairo_translate(cr, x, y);
+        cairo_scale(cr, hs, 1);
+        cairo_move_to(cr, 0, 0);
+        cairo_show_text(cr, line);
+        cairo_restore(cr);
+        double dots_x = x + text_advance(cr, line) * hs;
+        for (int i = 0; i < ndots; i++) {
+            cairo_move_to(cr, dots_x + i * dx, y);
+            cairo_show_text(cr, ".");
+        }
+    }
     cairo_restore(cr);
 }
 
@@ -267,7 +315,7 @@ static void draw_tabs(skin_t *s, cairo_t *cr, int cur) {
         }
         item_t lab = { .x = (int)(t * tw), .y = 0, .w = (int)tw, .h = TAB_H, .just = 1, .style = 1, .size = 22,
                        .colour = t == cur ? 0xffffffffu : 0xff8a8a99u };
-        draw_text(s, cr, &lab, s->tabname[t]);
+        draw_text(s, cr, &lab, s->tabname[t], 0);
     }
 }
 
@@ -301,7 +349,7 @@ static void draw_page(skin_t *s, v3_t *w, cairo_t *cr, int tab) {
             if (k >= 0 && s->img[k]) draw_image(cr, s->img[k], it->x, it->y, it->w, it->h, 0, cairo_image_surface_get_height(s->img[k]));
         } else if (it->kind == IT_LABEL) {
             ed_text(w, it, text, sizeof text);
-            draw_text(s, cr, it, text);
+            draw_text(s, cr, it, text, LABEL_PAD);
         }
     }
     cairo_restore(cr);

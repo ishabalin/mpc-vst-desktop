@@ -110,7 +110,11 @@ the new size at once); `--shots` draws as on Linux.
   - filmstrip frames
   - on/off button images
   - `IndexedEnabling` panels and popups
-  - value labels, which show the engine's text; name labels show the engine's name for a `dynamic_name` parameter
+  - value labels, which show the engine's text; name labels show the engine's name for a `dynamic_name` parameter.
+    Text wider than its label is fitted the way MPC fits a label: within a 5 px border on each side, squeezed
+    horizontally to 70 % at most, then cut off with "..." (2026-12-06). RMXXXL's FILTER readout, 82 px wide, shows
+    "LPF 40 Hz" as "LPF 40 ...", matching the owner's report of the device. Before this change, long values were clipped
+    at both ends of the box. Text that fits is drawn as before.
 - **Pages.** MPC puts page tabs on its function keys; here a strip above the page holds them. The window is the page
   (1280 x 628) plus the 44 px strip, and resizes keeping that shape.
 - **Mouse.** A click is a touch:
