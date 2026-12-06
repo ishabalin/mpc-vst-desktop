@@ -57,7 +57,7 @@
 #define MODULE_DIR NULL
 #endif
 #ifdef MODULE_SUBDIR
-#include "plugin_dir.h"
+#include "vst3_plugin_dir.h"
 #endif
 
 #include "engine.h"
@@ -1030,7 +1030,7 @@ static v3_t *create(void) {
 #ifdef MODULE_SUBDIR
     char data_dir[600], here[512];
     const char *module_dir = MODULE_DIR;
-    if (mpc_plugin_dir(here, sizeof here) && snprintf(data_dir, sizeof data_dir, "%s/%s", here, MODULE_SUBDIR) < (int)sizeof data_dir)
+    if (vst3_plugin_dir(here, sizeof here) && snprintf(data_dir, sizeof data_dir, "%s/%s", here, MODULE_SUBDIR) < (int)sizeof data_dir)
         module_dir = data_dir;
     w->dsp = g_api->create(module_dir);
 #else

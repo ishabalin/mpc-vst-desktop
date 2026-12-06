@@ -22,7 +22,7 @@
 #include FT_FREETYPE_H
 #include <poll.h>
 #include <unistd.h>
-#include "plugin_dir.h"
+#include "vst3_plugin_dir.h"
 
 #define TAB_H 44          /* the tab strip above the page, in skin pixels */
 #define MAX_ITEMS 8192
@@ -119,7 +119,7 @@ static const char *field(char **f, int nf, const char *key) {
 
 static skin_t *skin_load(void) {
     char here[512], dir[700], path[760];
-    if (!mpc_plugin_dir(here, sizeof here)) return NULL;
+    if (!vst3_plugin_dir(here, sizeof here)) return NULL;
     snprintf(dir, sizeof dir, "%s/../Resources/skin", here);
     snprintf(path, sizeof path, "%s/desktop.skin", dir);
     FILE *f = fopen(path, "r");
