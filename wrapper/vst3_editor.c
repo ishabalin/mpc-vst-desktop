@@ -1,6 +1,6 @@
 /* vst3_editor.c — the desktop VST3 editor: draws the port's MPC skin in the plugin window, with live values, and turns
  * clicks, drags and the mouse wheel into parameter changes. Included at the end of vst3_wrap.c when tools/build_vst3.sh
- * builds with -DVST3_EDITOR (it shares that file's statics), and linked with X11, cairo and FreeType.
+ * builds with -DVST3_EDITOR (it shares that file's statics), and linked with cairo, FreeType and X11.
  *
  * The skin comes from tools/desktop_skin.py, which flattens the built skin (TUI.json) into <bundle>/Contents/Resources/skin/
  * desktop.skin and copies its images there: the same rules studio.py preview uses, so the window shows what the offline
@@ -12,11 +12,11 @@
  * values are read straight from the engine (under its lock) at most 30 times a second, and only a page whose values
  * changed is redrawn.
  *
+ * The window itself is a platform layer behind the win_* functions below: vst3_editor_x11.c on Linux. This file draws the
+ * page into an image (v->back) and turns input into edits; the layer shows that image and feeds it input.
+ *
  * mpc_vst3_snapshot() renders a page to a PNG without any window (tools/vst3_host_test.c --shots). */
-#include <X11/Xlib.h>
-#include <X11/Xutil.h>
 #include <cairo.h>
-#include <cairo-xlib.h>
 #include <cairo-ft.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -332,16 +332,12 @@ typedef struct {
     v3_t *w;
     skin_t *skin;
     void *frame;
-    void *loop;            /* IRunLoop, or NULL: our own thread */
-    pthread_t thread;
-    pthread_mutex_t lock;  /* the window and its size: our own thread's tick() against the host's onSize() */
-    volatile int stop;
-    int thread_on;
-    Display *dpy;
-    Window win;
+    struct win *win;       /* the window layer's own state; NULL while not attached */
+    int host_thread;       /* input and ticks come on the host's UI thread, so edits may use performEdit */
+    pthread_mutex_t lock;  /* the window and its size: a tick() on the layer's thread against the host's onSize() */
     int width, height;     /* window pixels */
     double scale;
-    cairo_surface_t *xs, *back;   /* the window, and the image the page is drawn into */
+    cairo_surface_t *back; /* the image the page is drawn into, the window's size */
     int tab;
     uint64_t last_hash;
     int dirty;
@@ -352,16 +348,21 @@ typedef struct {
 #define VIEW(ptr, member) ((view_t *)((char *)(ptr) - offsetof(view_t, member)))
 
 static void ui_set(view_t *v, int p, double val, int phase);
-static void handle_events(view_t *v);
+
+/* The window layer. All but win_platform() take a view; win_events() and win_resize() run under v->lock. */
+static int win_platform(const char *type);                     /* 1 if the layer can attach to this platform type */
+static int win_attach(view_t *v, void *parent, const char *type);   /* 1 if v->win is set up and ticks will come */
+static void win_detach(view_t *v);       /* stop the ticks, free v->back and the window, then v->win; NULL is fine */
+static void win_resize(view_t *v);       /* v->width/v->height changed */
+static void win_invalidate(view_t *v);   /* v->back holds a new page: show it */
+static void win_events(view_t *v);       /* handle pending input (press, motion, unpress, wheel) at the start of a tick */
 
 static int page_w(view_t *v) { return v->skin->w; }
 static int page_h(view_t *v) { return v->skin->h + TAB_H; }
 
-/* The page is drawn into an image the window's size, then copied to the window in one paint. Drawing the skin's images
- * straight onto the X surface would leave an uploaded copy cached on each of them, holding the X connection open past
- * removed(); only this backbuffer gets one, and view_detach() frees it first. */
+/* The page is drawn into an image the window's size, then the window layer shows it. */
 static void redraw(view_t *v) {
-    if (!v->xs) return;
+    if (!v->win) return;
     if (!v->back || cairo_image_surface_get_width(v->back) != v->width || cairo_image_surface_get_height(v->back) != v->height) {
         if (v->back) cairo_surface_destroy(v->back);
         v->back = cairo_image_surface_create(CAIRO_FORMAT_RGB24, v->width, v->height);
@@ -374,13 +375,7 @@ static void redraw(view_t *v) {
     cairo_scale(cr, v->scale, v->scale);
     draw_page(v->skin, v->w, cr, v->tab);
     cairo_destroy(cr);
-    cr = cairo_create(v->xs);
-    cairo_set_source_surface(cr, v->back, 0, 0);
-    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-    cairo_paint(cr);
-    cairo_destroy(cr);
-    cairo_surface_flush(v->xs);
-    XFlush(v->dpy);
+    win_invalidate(v);
     v->dirty = 0;
 }
 
@@ -473,7 +468,7 @@ static void wheel(view_t *v, double px, double py, int up) {
 
 static void tick(view_t *v) {
     pthread_mutex_lock(&v->lock);
-    handle_events(v);
+    win_events(v);
     uint64_t h = page_hash(v->skin, v->w, v->tab);   /* once a tick: each one reads every value under the engine lock */
     if (v->dirty || h != v->last_hash) { redraw(v); v->last_hash = h; }
     pthread_mutex_unlock(&v->lock);
@@ -485,7 +480,7 @@ static void tick(view_t *v) {
 static void ui_set(view_t *v, int p, double val, int phase) {
     v3_t *w = v->w;
     IComponentHandler *h = w->handler;
-    int via_host = h && v->loop && is_param((uint32_t)p) && !PARAMS[p].string_display;
+    int via_host = h && v->host_thread && is_param((uint32_t)p) && !PARAMS[p].string_display;
     if (via_host) {
         if (phase == 0 || phase == 3) h->v->beginEdit(h, (uint32_t)p);
         h->v->performEdit(h, (uint32_t)p, val);
@@ -534,16 +529,43 @@ VIEW_UNKNOWN(pv, vt)
 VIEW_UNKNOWN(pe, ev)
 VIEW_UNKNOWN(pt, tm)
 
+/* The host's IRunLoop (Linux) calls these; the window layer registers them. */
+static void ev_fd(void *s, int fd) { (void)fd; tick(VIEW(s, ev)); }
+static void tm_timer(void *s) { tick(VIEW(s, tm)); }
+static const EventHandlerVtbl ev_vtbl = { pe_q, pe_ref, pe_rel, ev_fd };
+static const TimerHandlerVtbl tm_vtbl = { pt_q, pt_ref, pt_rel, tm_timer };
+
 #ifdef __linux__
 #include "vst3_editor_x11.c"
 #endif
 
+static void view_detach(view_t *v) {
+    win_detach(v);
+    close_popups(v, -1);
+}
+
+static tresult pv_platform(void *s, const char *type) { (void)s; return type && win_platform(type) ? kResultOk : kResultFalse; }
+static tresult pv_attached(void *s, void *parent, const char *type) {
+    view_t *v = VIEW(s, vt);
+    if (!type || !win_platform(type) || v->win) return kResultFalse;
+    v->dirty = 1;
+    return win_attach(v, parent, type) ? kResultOk : kResultFalse;
+}
 static tresult pv_removed(void *s) { view_detach(VIEW(s, vt)); return kResultOk; }
 static tresult pv_wheel(void *s, float d) { (void)s; (void)d; return kResultFalse; }
 static tresult pv_key(void *s, char16 k, int16_t c, int16_t m) { (void)s; (void)k; (void)c; (void)m; return kResultFalse; }
 static tresult pv_get_size(void *s, ViewRect *r) {
     view_t *v = VIEW(s, vt);
     r->left = r->top = 0; r->right = v->width; r->bottom = v->height;
+    return kResultOk;
+}
+static tresult pv_on_size(void *s, ViewRect *r) {
+    view_t *v = VIEW(s, vt);
+    pthread_mutex_lock(&v->lock);
+    v->width = r->right - r->left;
+    v->height = r->bottom - r->top;
+    if (v->win) { win_resize(v); v->dirty = 1; }
+    pthread_mutex_unlock(&v->lock);
     return kResultOk;
 }
 static tresult pv_focus(void *s, uint8_t f) { (void)s; (void)f; return kResultOk; }

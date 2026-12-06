@@ -116,6 +116,9 @@ X11 are installed (`pkg-config cairo freetype2 x11`).
   - a popup field opens its list; picking an option closes it
 - **Host.** It is an X11 view (`X11EmbedWindowID`) in a child window of the host's, with its own X connection. Events and a
   33 ms redraw timer go through the host's `IRunLoop`, as the VST3 rule on Linux requires.
+  - The window is a platform layer, `wrapper/vst3_editor_x11.c`, behind a few `win_*` functions (platform type, attach,
+    detach, resize, show the drawn page, pending input). `vst3_editor.c` draws the page into an image and turns input
+    into edits on every platform.
   - Edits reach the host as `beginEdit`/`performEdit`/`endEdit`, so they are automatable and undoable.
   - Read-only parameters and popup flags are kept by the plugin: a click on one is applied in the next `process()`.
   - With no run loop, a thread of the plugin's own runs events and redraws, and all edits go through `process()`.
