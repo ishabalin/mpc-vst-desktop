@@ -11,9 +11,10 @@
  * exactly getLatencySamples(); with --passthrough, an effect that passes audio unchanged must do so at that same delay, which
  * checks the resampling and the reported latency); whether an instrument sounds on a note (reported, not failed: a
  * MIDI tool makes no sound); a list parameter set through process()
- * survives getState/setState into a second instance; the editor, when built in: createView, X11 embedding, size and its
- * aspect-keeping constraint (the window itself is not opened). --shots <dir> renders every skin page as the editor would
- * draw it now (after the audio and MIDI tests, so readouts show something) to <dir>/page<N>.png. Exit status 0 = all passed. */
+ * survives getState/setState into a second instance; the editor, when built in: createView, X11 embedding (on macOS, for
+ * now: every platform type refused), size and its aspect-keeping constraint (the window itself is not opened). --shots <dir>
+ * renders every skin page as the editor would draw it now (after the audio and MIDI tests, so readouts show something) to
+ * <dir>/page<N>.png. Exit status 0 = all passed. */
 #include "vst3_abi.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -508,7 +509,13 @@ static void test_editor(plug_t *pl, void *so, const char *shots) {
     void *view = pl->e->createView(pl->ctrl, "editor");
     if (!view) { printf("editor: none\n"); return; }
     const PlugViewVtbl *v = VT(PlugViewVtbl, view);
+#ifdef __APPLE__   /* no window layer on macOS yet: every type is refused, so a DAW shows its generic view */
+    CHECK(v->isPlatformTypeSupported(view, "NSView") != kResultOk, "editor: claims NSView (no window layer on macOS yet)");
+    CHECK(v->attached(view, NULL, "NSView") != kResultOk, "editor: attached to an NSView (no window layer on macOS yet)");
+    CHECK(v->isPlatformTypeSupported(view, "X11EmbedWindowID") != kResultOk, "editor: claims X11EmbedWindowID on macOS");
+#else
     CHECK(v->isPlatformTypeSupported(view, "X11EmbedWindowID") == kResultOk, "editor: X11EmbedWindowID not supported");
+#endif
     CHECK(v->isPlatformTypeSupported(view, "HWND") != kResultOk, "editor: claims HWND");
     ViewRect r = {0, 0, 0, 0};
     CHECK(v->getSize(view, &r) == kResultOk && r.right > 0 && r.bottom > 0, "editor: getSize");

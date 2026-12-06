@@ -5,7 +5,7 @@
 # Output: <vst.json folder>/build/vst3/<name>.vst3 (wrapper/vst3_wrap.c around the port's engine); --install copies it to
 # ~/.vst3 (~/Library/Audio/Plug-Ins/VST3 on macOS). Local use only: MPC OS loads VST2, so build_port.sh stays the device build. Uses the host gcc/g++ (no Docker); clang on
 # macOS, where the binary is a Mach-O bundle at <name>.vst3/Contents/MacOS/<name>, exporting bundleEntry/bundleExit, with
-# Contents/Info.plist and PkgInfo, stripped with strip -x and signed ad hoc (codesign --sign -; no editor yet). Bash 3.2 (macOS's /bin/bash): no mapfile, associative arrays or readlink -f.
+# Contents/Info.plist and PkgInfo, stripped with strip -x and signed ad hoc (codesign --sign -). Bash 3.2 (macOS's /bin/bash): no mapfile, associative arrays or readlink -f.
 # VST3_SAN=1 (tools/test_vst3.sh) builds with ASan/UBSan into build/vst3-san instead, unstripped (still signed on macOS).
 # Every source is compiled with -DMPC_DESKTOP=1, so a port can leave out what only makes sense on a device (drawing on MPC's
 # screen, say). A MODULE_SUBDIR port gets that folder, empty, next to the .so in the bundle (where the engine looks for its data:
@@ -14,7 +14,9 @@
 # stays valid and a DAW loads it, so --install doesn't sign again (it would hash every kit, and break at the next file added).
 # The editor (wrapper/vst3_editor.c: the MPC skin in the plugin window) is built in when the port's skin has been built
 # (build_port.sh writes <vst.json folder>/build/skin/<vendor> - VST - <name>/, or set VST3_SKIN to a skin folder) and cairo,
-# FreeType and X11 are installed (pkg-config); otherwise the plugin has no editor and a DAW shows its generic one.
+# FreeType and X11 are installed (pkg-config); otherwise the plugin has no editor and a DAW shows its generic one. On macOS
+# cairo and FreeType are enough (Homebrew): the editor is built and draws pages (test_vst3.sh --shots), but it has no window
+# layer yet, so it refuses every platform type and a DAW still shows its generic view.
 # VST3_TARGET=windows cross-builds a 64-bit Windows bundle (<name>.vst3/Contents/x86_64-win/<name>.vst3) with mingw-w64
 # (x86_64-w64-mingw32-gcc/g++); the engine, winpthreads and the C++ runtime are linked in statically, so the DLL stands alone.
 # No editor yet on Windows (a DAW shows its generic parameter view); --install is not supported there (copy the bundle to
@@ -65,8 +67,13 @@ if [ -z "$SKIN" ]; then
   echo "editor: none (no built skin in $PORT/build/skin; run build_port.sh, or set VST3_SKIN)"
 elif [ "$ARCH" = x86_64-win ]; then
   echo "editor: none (not on Windows yet)"
-elif [ "$ARCH" = MacOS ]; then
-  echo "editor: none (not on macOS yet)"
+elif [ "$ARCH" = MacOS ]; then   # no window layer yet: the editor is built and draws (--shots), but refuses every platform type
+  if pkg-config --exists cairo freetype2; then
+    EDITOR_CF="-DVST3_EDITOR $(pkg-config --cflags cairo freetype2)"
+    EDITOR_LIBS="$(pkg-config --libs cairo freetype2)"
+  else
+    echo "editor: none (cairo and freetype2 are needed: brew install cairo freetype pkgconf)"
+  fi
 elif ! pkg-config --exists cairo freetype2 x11; then
   echo "editor: none (cairo, freetype2 and x11 development files are needed)"
 else
@@ -96,7 +103,7 @@ if [ "$ARCH" = x86_64-win ]; then
 elif [ "$ARCH" = MacOS ]; then
   SO="$BUNDLE/Contents/$ARCH/$NAME"   # ld64 fails on undefined symbols by default (-undefined error, now deprecated as a flag);
   # -U lets engine.h's weak mpc_engine_changed stay undefined (null at run time) when the port doesn't define it
-  $CXX -bundle $LDSAN $OBJS $LIBS -framework CoreFoundation -Wl,-U,_mpc_engine_changed -o "$SO"
+  $CXX -bundle $LDSAN $OBJS $LIBS $EDITOR_LIBS -framework CoreFoundation -Wl,-U,_mpc_engine_changed -o "$SO"
 else
   SO="$BUNDLE/Contents/$ARCH/$NAME.so"
   $CXX -shared -fPIC $LDSAN $OBJS $LIBS $EDITOR_LIBS -lpthread -Wl,--no-undefined -o "$SO"

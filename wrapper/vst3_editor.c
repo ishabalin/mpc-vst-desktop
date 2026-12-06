@@ -1,6 +1,6 @@
 /* vst3_editor.c — the desktop VST3 editor: draws the port's MPC skin in the plugin window, with live values, and turns
  * clicks, drags and the mouse wheel into parameter changes. Included at the end of vst3_wrap.c when tools/build_vst3.sh
- * builds with -DVST3_EDITOR (it shares that file's statics), and linked with cairo, FreeType and X11.
+ * builds with -DVST3_EDITOR (it shares that file's statics), and linked with cairo, FreeType and X11 (no X11 on macOS).
  *
  * The skin comes from tools/desktop_skin.py, which flattens the built skin (TUI.json) into <bundle>/Contents/Resources/skin/
  * desktop.skin and copies its images there: the same rules studio.py preview uses, so the window shows what the offline
@@ -12,8 +12,9 @@
  * values are read straight from the engine (under its lock) at most 30 times a second, and only a page whose values
  * changed is redrawn.
  *
- * The window itself is a platform layer behind the win_* functions below: vst3_editor_x11.c on Linux. This file draws the
- * page into an image (v->back) and turns input into edits; the layer shows that image and feeds it input.
+ * The window itself is a platform layer behind the win_* functions below: vst3_editor_x11.c on Linux; elsewhere (macOS, for
+ * now) a stub that refuses every platform type. This file draws the page into an image (v->back) and turns input into
+ * edits; the layer shows that image and feeds it input.
  *
  * mpc_vst3_snapshot() renders a page to a PNG without any window (tools/vst3_host_test.c --shots). */
 #include <cairo.h>
@@ -537,6 +538,13 @@ static const TimerHandlerVtbl tm_vtbl = { pt_q, pt_ref, pt_rel, tm_timer };
 
 #ifdef __linux__
 #include "vst3_editor_x11.c"
+#else   /* no window layer here yet (macOS): every platform type is refused, so a DAW shows its generic view; --shots still draws */
+static int win_platform(const char *type) { (void)type; return 0; }
+static int win_attach(view_t *v, void *parent, const char *type) { (void)v; (void)parent; (void)type; return 0; }
+static void win_detach(view_t *v) { if (v->back) { cairo_surface_destroy(v->back); v->back = NULL; } }
+static void win_resize(view_t *v) { (void)v; }
+static void win_invalidate(view_t *v) { (void)v; }
+static void win_events(view_t *v) { (void)v; (void)press; (void)motion; (void)unpress; (void)wheel; }   /* a layer's input */
 #endif
 
 static void view_detach(view_t *v) {
