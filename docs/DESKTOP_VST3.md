@@ -97,8 +97,9 @@ repository.
 `wrapper/vst3_editor.c` draws the port's built skin in the plugin window: the same skin the device shows. It reads values
 and text from the engine, as the device does. It is built in when the port's skin has been built and cairo, FreeType and
 X11 are installed (`pkg-config cairo freetype2 x11`). On macOS cairo and FreeType are enough (Homebrew), with Cocoa for the
-window. The macOS window layer is in progress (2026-12-06): it accepts `NSView`, shows the page at 1x and follows value
-changes (a 33 ms `NSTimer` on the main run loop, in the common modes), but has no mouse input yet; `--shots` draws as on Linux.
+window. The macOS window layer is in progress (2026-12-06): it accepts `NSView`, shows the page at 1x, follows value
+changes (a 33 ms `NSTimer` on the main run loop, in the common modes) and takes clicks and drags (edits go to the host with
+`performEdit`, on the main thread), but has no mouse wheel yet; `--shots` draws as on Linux.
 
 - **Skin.** `tools/desktop_skin.py` flattens `TUI.json` into `Contents/Resources/skin/desktop.skin`: one line per image,
   filmstrip, button, label and touch area, in drawing order. It copies the images next to it, and the build adds the
@@ -151,13 +152,17 @@ changes (a 33 ms `NSTimer` on the main run loop, in the common modes), but has n
   - the test clicks a page tab, then a list option on that page
   - the click must reach the host as one `beginEdit`/`performEdit`/`endEdit`, and the value must move once `process()` runs
   - `removed()` must unregister from the run loop and destroy the window
-- on macOS, the editor in an offscreen `NSWindow` (never ordered in; the test is built as Objective-C with `HOST_COCOA`),
-  20 times over: `attached()` to the window's content view must add one child view of the editor's size, which must draw
-  the page (checked in the first round). The first round also changes the parameter of the first page's first value
-  readout through `process()`, as automation does: within 500 ms of run-loop turns the view's pixels must change (the
-  timer's ticks), and once the value is set back they must match the first ones again. Each round then clicks a page tab
-  and a list option, and `removed()` must take the child view away. Click results are printed but not checked yet
-  (2026-12-06: the Cocoa layer has no mouse input)
+- on macOS, the editor in an `NSWindow` out of sight (fully transparent, behind every other window, letting the real mouse
+  through; the test is built as Objective-C with `HOST_COCOA`), 20 times over: `attached()` to the window's content view
+  must add one child view of the editor's size, which must draw the page (checked in the first round). The window has to
+  be ordered in: `[NSWindow sendEvent:]` drops mouse events for a window that isn't on screen. The first round also
+  changes the parameter of the first page's first value readout through `process()`, as automation does: within 500 ms of
+  run-loop turns the view's pixels must change (the timer's ticks), and once the value is set back they must match the
+  first ones again. It then drags the first page's first knob by 60 skin pixels: one `beginEdit`, `performEdit`s, one
+  `endEdit`, about 0.2 of the range. Each round then clicks a page tab and a list option, sent to the window as AppKit's
+  event loop would: one `beginEdit`/`performEdit`/`endEdit` each round, and in the first the value must move once
+  `process()` runs. `removed()` must take the child view away. Not covered: `acceptsFirstMouse:` (the test window never
+  becomes key and the app never activates, so AppKit delivers the first click either way); that is a DAW check
 
 `--shots <dir>` also writes every page as the editor draws it to `<dir>/page<N>.png`, after the audio and MIDI tests so
 readouts show something. The folder is created if missing, and no page drawn is a failure. Use it to look over a skin

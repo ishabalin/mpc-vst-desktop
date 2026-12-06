@@ -13,7 +13,7 @@
  * MIDI tool makes no sound); a list parameter set through process()
  * survives getState/setState into a second instance; the editor, when built in: createView, the platform type (X11EmbedWindowID
  * on Linux, NSView on macOS), size and its aspect-keeping constraint; with HOST_X11 (Linux) it is opened in a hidden X11
- * window, with HOST_COCOA (macOS, built as Objective-C) in an offscreen NSWindow, 20 times. --shots <dir>
+ * window, with HOST_COCOA (macOS, built as Objective-C) in an NSWindow out of sight, 20 times. --shots <dir>
  * renders every skin page as the editor would draw it now (after the audio and MIDI tests, so readouts show something) to
  * <dir>/page<N>.png. Exit status 0 = all passed. */
 #include "vst3_abi.h"
@@ -416,11 +416,12 @@ static tresult fh_end(void *s, uint32_t id) { ((fake_handler_t *)s)->ends += ((f
 static tresult fh_restart(void *s, int32_t f) { (void)s; (void)f; return kResultOk; }
 static const IComponentHandlerVtbl fh_vtbl = { fh_q, fh_ref, fh_ref, fh_begin, fh_perform, fh_end, fh_restart };
 
-/* From the bundle's desktop.skin (next to the binary: ../Resources/skin): the radio button to click (p < 0 if none), and
- * the parameter of the first value readout on the first page that is always shown (vp < 0 if none) */
-typedef struct { int tabs, tab, x, y, p; double want; int vp; } target_t;
+/* From the bundle's desktop.skin (next to the binary: ../Resources/skin): the radio button to click (p < 0 if none), the
+ * parameter of the first value readout on the first page that is always shown (vp < 0 if none), and the first knob there
+ * (a drag hit; dp < 0 if none) */
+typedef struct { int tabs, tab, x, y, p; double want; int vp; int dx, dy, dp; } target_t;
 static target_t find_radio(plug_t *pl, const char *so_path) {
-    target_t t = { 0, 0, 0, 0, -1, 0, -1 };
+    target_t t = { 0, 0, 0, 0, -1, 0, -1, 0, 0, -1 };
     char path[1024], line[4096];
     snprintf(path, sizeof path, "%s", so_path);
     char *slash = strrchr(path, '/');
@@ -432,6 +433,10 @@ static target_t find_radio(plug_t *pl, const char *so_path) {
         int x, y, w, h, p, id, n;
         if (t.vp < 0 && t.tabs == 1 && !strstr(line, "\tif=")
             && sscanf(line, "label\tx=%d\ty=%d\tw=%d\th=%d\tparam=%d\tkind=value", &x, &y, &w, &h, &p) == 5) t.vp = p;
+        if (t.dp < 0 && t.tabs == 1 && !strstr(line, "\tif=")
+            && sscanf(line, "hit\tx=%d\ty=%d\tw=%d\th=%d\tparam=%d\tmode=drag", &x, &y, &w, &h, &p) == 5) {
+            t.dx = x + w / 2; t.dy = y + h / 2; t.dp = p;
+        }
         if (t.p >= 0 || strncmp(line, "hit\t", 4) || !strstr(line, "mode=radio") || strstr(line, "\tif=")) continue;
         if (sscanf(line, "hit\tx=%d\ty=%d\tw=%d\th=%d\tparam=%d\tmode=radio\tid=%d\tn=%d", &x, &y, &w, &h, &p, &id, &n) != 7 || n < 2) continue;
         double v = (double)id / (n - 1);
@@ -521,20 +526,27 @@ static void test_window(plug_t *pl, const char *so_path) {
 #endif
 
 #ifdef HOST_COCOA
-/* The editor in a Cocoa window, as a DAW embeds it, but offscreen: the window is never ordered in, so nothing shows (and
- * the app has no Dock icon). 20 rounds of: a new view, attached() to the window's content view, a few run-loop turns, a
- * click on the page tab and then on the radio button (sent to the window as AppKit's event loop would), removed(), released.
- * The first round also checks the view draws the page. Built as Objective-C (ARC) by tools/test_vst3.sh on macOS. */
+/* The editor in a Cocoa window, as a DAW embeds it, but out of sight: the window is fully transparent, behind every other
+ * one, and lets the real mouse through (the app has no Dock icon and never becomes active). It must be ordered in all the
+ * same: [NSWindow sendEvent:] drops mouse events for a window that isn't on screen. 20 rounds of: a new view, attached() to
+ * the window's content view, a few run-loop turns, a click on the page tab and then on the radio button (sent to the window
+ * as AppKit's event loop would), which must reach the host as one edit, removed(), released. The first round also checks
+ * the view draws the page and follows a value changed through process(), that a drag on the first page's first knob moves
+ * it, and that the click's edit, sent back through process() as a DAW does, sets the parameter. Not covered:
+ * acceptsFirstMouse: (this window never becomes key, and AppKit delivers its first click either way). Built as
+ * Objective-C (ARC) by tools/test_vst3.sh on macOS. */
 #import <Cocoa/Cocoa.h>
 static void turns(int n) {   /* run the main run loop for n × 10 ms */
     for (int i = 0; i < n; i++) @autoreleasepool { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]; }
 }
-static void click(NSWindow *w, double x, double y) {   /* in skin pixels from the window's top left */
-    NSPoint at = NSMakePoint(x, w.contentView.bounds.size.height - y);
-    for (int k = 0; k < 2; k++)
-        [w sendEvent:[NSEvent mouseEventWithType:k ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:at modifierFlags:0
-                                       timestamp:[NSProcessInfo processInfo].systemUptime windowNumber:w.windowNumber
-                                         context:nil eventNumber:0 clickCount:1 pressure:k ? 0 : 1]];
+static void mouse(NSWindow *w, NSEventType type, double x, double y) {   /* in skin pixels from the window's top left */
+    [w sendEvent:[NSEvent mouseEventWithType:type location:NSMakePoint(x, w.contentView.bounds.size.height - y) modifierFlags:0
+                                   timestamp:[NSProcessInfo processInfo].systemUptime windowNumber:w.windowNumber
+                                     context:nil eventNumber:0 clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1]];
+}
+static void click(NSWindow *w, double x, double y) {
+    mouse(w, NSEventTypeLeftMouseDown, x, y);
+    mouse(w, NSEventTypeLeftMouseUp, x, y);
 }
 
 static NSBitmapImageRep *grab(NSView *v) {   /* what the view shows now */
@@ -571,12 +583,16 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
     NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, r.right, r.bottom) styleMask:NSWindowStyleMaskBorderless
                                                   backing:NSBackingStoreBuffered defer:NO];
     win.releasedWhenClosed = NO;
+    win.alphaValue = 0;
+    win.ignoresMouseEvents = YES;   /* the window server's routing only: sendEvent: still delivers */
+    [win orderBack:nil];
     NSView *content = win.contentView;
     target_t t = find_radio(pl, so_path);
+    double radio_was = t.p >= 0 ? pl->e->getParamNormalized(pl->ctrl, (uint32_t)t.p) : 0;   /* restored after the click */
     fake_handler_t fh = { &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
     pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
-    int rounds = 0, follow_ms = -1;
-    double lit = -1;
+    int rounds = 0, follow_ms = -1, clicked = 0, dragged = -1;
+    double lit = -1, drag_from = 0, drag_to = 0, click_set = -1;
     for (; rounds < 20; rounds++) @autoreleasepool {
         void *view = pl->e->createView(pl->ctrl, "editor");
         const PlugViewVtbl *v = VT(PlugViewVtbl, view);
@@ -620,10 +636,41 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
                       "return to the first page's pixels", t.vp);
                 teardown(pl);
             } else CHECK(t.vp < 0, "editor (Cocoa): setup");
+            /* A drag on the first knob, 60 skin pixels towards the far end of its range (DRAG_PX is 300 for a whole one):
+             * begin, a perform per step that moves it, end. */
+            if (t.dp >= 0) {
+                drag_from = pl->e->getParamNormalized(pl->ctrl, (uint32_t)t.dp);
+                int dir = drag_from < 0.5 ? -1 : 1;   /* up raises the value */
+                fh = (fake_handler_t){ &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+                mouse(win, NSEventTypeLeftMouseDown, t.dx, t.dy + 44);
+                for (int k = 1; k <= 6; k++) mouse(win, NSEventTypeLeftMouseDragged, t.dx, t.dy + 44 + dir * 10 * k);
+                mouse(win, NSEventTypeLeftMouseUp, t.dx, t.dy + 44 + dir * 60);
+                dragged = fh.edits;
+                drag_to = fh.value;
+                CHECK(fh.begins == 1 && fh.ends == 1 && fh.edits >= 2 && fh.id == (uint32_t)t.dp
+                      && (drag_to - drag_from) * -dir >= 0.1 && (drag_to - drag_from) * -dir <= 0.25,
+                      "editor (Cocoa): a 60 px drag on parameter %d (at %g) gave %d begin / %d perform / %d end on %u, "
+                      "ending at %g (want 1 / 2 or more / 1, about 0.2 %s)", t.dp, drag_from, fh.begins, fh.edits, fh.ends,
+                      fh.id, drag_to, dir < 0 ? "higher" : "lower");
+                turns(2);
+            }
         }
-        if (t.p >= 0) {
+        if (t.p >= 0) {   /* the page's tab, then the button: one whole edit, through the host */
+            fh = (fake_handler_t){ &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
             click(win, (t.tab + 0.5) * r.right / t.tabs, 22);
             click(win, t.x, t.y + 44);
+            int ok = fh.begins == 1 && fh.edits == 1 && fh.ends == 1 && fh.id == (uint32_t)t.p && fabs(fh.value - t.want) < 1e-6;
+            CHECK(ok, "editor (Cocoa): in round %d the click reached the host as %d begin / %d perform / %d end on %u = %g "
+                  "(want 1/1/1 on %d = %g)", rounds + 1, fh.begins, fh.edits, fh.ends, fh.id, fh.value, t.p, t.want);
+            clicked += ok;
+            if (!rounds && ok && setup(pl, 44100)) {   /* the host sends the edit back in process(), as a DAW does */
+                set_via_process(pl, t.p, fh.value);
+                click_set = pl->e->getParamNormalized(pl->ctrl, (uint32_t)t.p);
+                CHECK(fabs(click_set - t.want) < 1e-6, "editor (Cocoa): a click on parameter %d's option left it at %g, "
+                      "not %g", t.p, click_set, t.want);
+                set_via_process(pl, t.p, radio_was);
+                teardown(pl);
+            }
         }
         turns(2);
         CHECK(v->removed(view) == kResultOk, "editor (Cocoa): removed");
@@ -636,7 +683,10 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
     if (follow_ms >= 0) printf(", parameter %d changed through process() shown within %d ms", t.vp, follow_ms);
     else if (follow_ms == -2) printf(", parameter %d changed through process() not shown", t.vp);
     else printf(", no value readout on page 1");
-    if (t.p >= 0) printf(", clicks on page %d gave %d begin / %d perform / %d end\n", t.tab + 1, fh.begins, fh.edits, fh.ends);
+    if (dragged >= 0) printf(", a drag moved parameter %d from %g to %g in %d edits", t.dp, drag_from, drag_to, dragged);
+    else printf(", no knob on page 1");
+    if (t.p >= 0) printf(", a click on page %d reached the host in %d of %d rounds and set parameter %d to %g\n", t.tab + 1,
+                         clicked, rounds, t.p, click_set);
     else printf(", no radio button to click\n");
     }
 }

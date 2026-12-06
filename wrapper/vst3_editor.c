@@ -559,8 +559,17 @@ static void win_detach(view_t *v) {
 }
 static void win_resize(view_t *v) { mac_resize(v->win, v->width, v->height); }
 static void win_invalidate(view_t *v) { mac_invalidate(v->win); }
-static void win_events(view_t *v) { (void)v; (void)press; (void)motion; (void)unpress; (void)wheel; }   /* input comes as calls */
+static void win_events(view_t *v) { (void)v; (void)wheel; }   /* input comes as calls: mpc_ed_mouse() */
 void mpc_ed_tick(view_t *v) { tick(v); }
+void mpc_ed_mouse(view_t *v, int what, double x, double y) {
+    pthread_mutex_lock(&v->lock);
+    double s = v->scale > 0 ? v->scale : 1;   /* view points to skin pixels, as the page was last drawn */
+    if (what == MPC_ED_DOWN) press(v, x / s, y / s);
+    else if (what == MPC_ED_DRAG) motion(v, y / s);
+    else unpress(v);
+    pthread_mutex_unlock(&v->lock);
+    tick(v);   /* show the edit now, not at the next timer tick */
+}
 int mpc_ed_back(view_t *v, const uint8_t **data, int *width, int *height, int *stride) {
     pthread_mutex_lock(&v->lock);
     if (!v->back) { pthread_mutex_unlock(&v->lock); return 0; }

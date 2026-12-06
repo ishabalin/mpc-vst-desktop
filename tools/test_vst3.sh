@@ -8,7 +8,7 @@
 # VST3_TARGET=windows cross-builds the Windows bundle (no sanitizers) and runs the same test under Wine (wine and mingw-w64 needed).
 # On macOS it builds with clang and loads Contents/MacOS/<name> through bundleEntry; ASan's leak check is off there (no
 # LeakSanitizer). The editor is also opened in a real window: a hidden X11 one on Linux (HOST_X11, when an X display is
-# there), an offscreen NSWindow on macOS (HOST_COCOA: the test is then built as Objective-C).
+# there), an NSWindow out of sight on macOS (HOST_COCOA: the test is then built as Objective-C).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"   # this repo (mpc-vst-desktop)
 # mpc-vst-plugins: the engine contract, gen_vst.py, adapters and fonts. The pinned submodule, or MPC_VST_PLUGINS=<checkout>.
@@ -29,7 +29,7 @@ TEST="$ROOT/$PORT/build/vst3-san/vst3_host_test"
 if [ "$(uname -s)" = Darwin ]; then
   SO="$ROOT/$PORT/build/vst3-san/$NAME.vst3/Contents/MacOS/$NAME"
   CC=clang; LIBS="-lm -framework Cocoa"; LEAKS=0   # no LeakSanitizer on macOS
-  HOSTCF="-x objective-c -fobjc-arc -DHOST_COCOA"   # the editor in an offscreen NSWindow
+  HOSTCF="-x objective-c -fobjc-arc -DHOST_COCOA"   # the editor in an NSWindow out of sight
 else
   case "$(uname -m)" in x86_64) ARCH=x86_64-linux ;; *) ARCH=aarch64-linux ;; esac
   SO="$ROOT/$PORT/build/vst3-san/$NAME.vst3/Contents/$ARCH/$NAME.so"

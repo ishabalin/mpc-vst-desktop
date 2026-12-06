@@ -1,9 +1,9 @@
 /* vst3_editor_mac.m — the editor's Cocoa window layer: a child NSView in the host's NSView that shows the editor's back
  * buffer. Compiled on its own by tools/build_vst3.sh (clang -fobjc-arc, -DMPC_VIEW_CLASS=...), linked with Cocoa; it talks to
  * vst3_editor.c through vst3_editor_mac.h only. Hosts call attached()/removed()/onSize() on the main thread, and drawing
- * happens there too, as do the editor's ticks: a 33 ms NSTimer on the main run loop, in the common modes so it keeps going
- * while the host tracks a menu or a drag. A tick redraws the page into the back buffer when its values changed and marks the
- * view for display.
+ * happens there too, as do mouse events and the editor's ticks: a 33 ms NSTimer on the main run loop, in the common modes so
+ * it keeps going while the host tracks a menu or a drag. A tick redraws the page into the back buffer when its values changed
+ * and marks the view for display.
  *
  * The class name is global in the process: two plugins built from this wrapper, each with an MpcSkinView, would share one
  * class, picked by the runtime. build_vst3.sh names it per port and version (MpcSkinView_<uid hex>_<version>). */
@@ -24,6 +24,19 @@
 @implementation MPC_VIEW_CLASS
 - (BOOL)isFlipped { return YES; }   /* top-left origin, as the skin's */
 - (BOOL)isOpaque { return YES; }
+
+/* The left button, in view points (flipped: from the top left). AppKit sends the drags and the up to this view even when the
+ * pointer leaves it. The first click in a window that isn't key goes to the skin too, not only to the window (a DAW's plugin
+ * window is often not key when the user reaches for a knob). */
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)mouse:(int)what event:(NSEvent *)e {
+    if (!ed) return;
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    mpc_ed_mouse(ed, what, p.x, p.y);
+}
+- (void)mouseDown:(NSEvent *)e { [self mouse:MPC_ED_DOWN event:e]; }
+- (void)mouseDragged:(NSEvent *)e { [self mouse:MPC_ED_DRAG event:e]; }
+- (void)mouseUp:(NSEvent *)e { [self mouse:MPC_ED_UP event:e]; }
 
 /* The back buffer at 1x: cairo's RGB24 is 32-bit native-endian xRGB, which CoreGraphics reads as little-endian, alpha
  * (skipped) first. The image is a copy, made under the editor's lock; the context is flipped (isFlipped), so the image is
