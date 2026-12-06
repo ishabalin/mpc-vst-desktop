@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Build a port as a VST3 plugin for a desktop DAW on this machine (Linux x86_64), from the same vst.json as the MPC build:
+# Build a port as a VST3 plugin for a desktop DAW on this machine (Linux x86_64/aarch64, or macOS), from the same vst.json as the
+# MPC build:
 #   tools/build_vst3.sh path/to/vst.json [--install]
 # Output: <vst.json folder>/build/vst3/<name>.vst3 (wrapper/vst3_wrap.c around the port's engine); --install copies it to
-# ~/.vst3. Local use only: MPC OS loads VST2, so build_port.sh stays the device build. Uses the host gcc/g++ (no Docker).
+# ~/.vst3. Local use only: MPC OS loads VST2, so build_port.sh stays the device build. Uses the host gcc/g++ (no Docker); clang on
+# macOS, where the binary is a Mach-O bundle at <name>.vst3/Contents/MacOS/<name>, exporting bundleEntry/bundleExit (no editor
+# yet, and no --install). Bash 3.2 (macOS's /bin/bash): no mapfile, associative arrays or readlink -f.
 # VST3_SAN=1 (tools/test_vst3.sh) builds with ASan/UBSan into build/vst3-san instead, unstripped.
 # Every source is compiled with -DMPC_DESKTOP=1, so a port can leave out what only makes sense on a device (drawing on MPC's
 # screen, say). A MODULE_SUBDIR port gets that folder, empty, next to the .so in the bundle (where the engine looks for its data:
@@ -30,6 +33,9 @@ if [ "${VST3_TARGET:-}" = windows ]; then
   command -v $T-gcc >/dev/null || { echo "VST3_TARGET=windows needs mingw-w64 ($T-gcc)" >&2; exit 1; }
   [ "${2:-}" != --install ] || { echo "--install is for Linux; copy the bundle to %CommonProgramFiles%\\VST3" >&2; exit 1; }
   CC=$T-gcc; CXX=$T-g++; STRIP=$T-strip; PIC=""; ARCH=x86_64-win
+elif [ "$(uname -s)" = Darwin ]; then
+  [ "${2:-}" != --install ] || { echo "--install is not supported on macOS yet" >&2; exit 1; }
+  CC=clang; CXX=clang++; ARCH=MacOS
 else
   case "$(uname -m)" in
     x86_64) ARCH=x86_64-linux ;;
@@ -58,6 +64,8 @@ if [ -z "$SKIN" ]; then
   echo "editor: none (no built skin in $PORT/build/skin; run build_port.sh, or set VST3_SKIN)"
 elif [ "$ARCH" = x86_64-win ]; then
   echo "editor: none (not on Windows yet)"
+elif [ "$ARCH" = MacOS ]; then
+  echo "editor: none (not on macOS yet)"
 elif ! pkg-config --exists cairo freetype2 x11; then
   echo "editor: none (cairo, freetype2 and x11 development files are needed)"
 else
@@ -84,11 +92,15 @@ done
 if [ "$ARCH" = x86_64-win ]; then
   SO="$BUNDLE/Contents/$ARCH/$NAME.vst3"
   $CXX -shared $LDSAN $OBJS $LIBS -static -lpthread -Wl,--no-undefined -o "$SO"
+elif [ "$ARCH" = MacOS ]; then
+  SO="$BUNDLE/Contents/$ARCH/$NAME"   # ld64 fails on undefined symbols by default (-undefined error, now deprecated as a flag);
+  # -U lets engine.h's weak mpc_engine_changed stay undefined (null at run time) when the port doesn't define it
+  $CXX -bundle $LDSAN $OBJS $LIBS -framework CoreFoundation -Wl,-U,_mpc_engine_changed -o "$SO"
 else
   SO="$BUNDLE/Contents/$ARCH/$NAME.so"
   $CXX -shared -fPIC $LDSAN $OBJS $LIBS $EDITOR_LIBS -lpthread -Wl,--no-undefined -o "$SO"
 fi
-[ -n "${VST3_SAN:-}" ] || $STRIP "$SO"
+[ -n "${VST3_SAN:-}" ] || [ "$ARCH" = MacOS ] || $STRIP "$SO"
 SUBDIR="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("defines", {}).get("MODULE_SUBDIR", "").strip("\""))' "$CFG")"
 [ -z "$SUBDIR" ] || mkdir -p "$BUNDLE/Contents/$ARCH/$SUBDIR"
 if [ -n "$EDITOR_CF" ]; then   # the skin, flattened for the editor, and its fonts (SIL OFL: the licence goes with them)
@@ -98,6 +110,8 @@ if [ -n "$EDITOR_CF" ]; then   # the skin, flattened for the editor, and its fon
 fi
 if [ "$ARCH" = x86_64-win ]; then
   echo "exported: $(x86_64-w64-mingw32-objdump -p "$SO" | awk '/Ordinal\/Name Pointer/{f=1;next} f&&NF==0{f=0} f{print $NF}' | tr '\n' ' ')"
+elif [ "$ARCH" = MacOS ]; then
+  echo "exported: $(nm -gU "$SO" | awk '{print $3}' | sed 's/^_//' | tr '\n' ' ')"
 else
   echo "exported: $(readelf --dyn-syms -W "$SO" | grep -E ' GLOBAL .* [0-9]+ [A-Za-z]' | grep -v UND | awk '{print $8}' | tr '\n' ' ')"
 fi
