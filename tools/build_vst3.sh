@@ -3,14 +3,15 @@
 # MPC build:
 #   tools/build_vst3.sh path/to/vst.json [--install]
 # Output: <vst.json folder>/build/vst3/<name>.vst3 (wrapper/vst3_wrap.c around the port's engine); --install copies it to
-# ~/.vst3. Local use only: MPC OS loads VST2, so build_port.sh stays the device build. Uses the host gcc/g++ (no Docker); clang on
+# ~/.vst3 (~/Library/Audio/Plug-Ins/VST3 on macOS). Local use only: MPC OS loads VST2, so build_port.sh stays the device build. Uses the host gcc/g++ (no Docker); clang on
 # macOS, where the binary is a Mach-O bundle at <name>.vst3/Contents/MacOS/<name>, exporting bundleEntry/bundleExit, with
-# Contents/Info.plist and PkgInfo, stripped with strip -x and signed ad hoc (codesign --sign -; no editor yet, and no
-# --install). Bash 3.2 (macOS's /bin/bash): no mapfile, associative arrays or readlink -f.
+# Contents/Info.plist and PkgInfo, stripped with strip -x and signed ad hoc (codesign --sign -; no editor yet). Bash 3.2 (macOS's /bin/bash): no mapfile, associative arrays or readlink -f.
 # VST3_SAN=1 (tools/test_vst3.sh) builds with ASan/UBSan into build/vst3-san instead, unstripped (still signed on macOS).
 # Every source is compiled with -DMPC_DESKTOP=1, so a port can leave out what only makes sense on a device (drawing on MPC's
 # screen, say). A MODULE_SUBDIR port gets that folder, empty, next to the .so in the bundle (where the engine looks for its data:
-# DrumGizmo's kits); --install keeps the files already in the installed bundle's folder.
+# DrumGizmo's kits); --install keeps the files already in the installed bundle's folder. On macOS that folder is inside
+# Contents/MacOS, so files in it break the bundle's seal (codesign --verify: "file added"); the executable's own signature
+# stays valid and a DAW loads it, so --install doesn't sign again (it would hash every kit, and break at the next file added).
 # The editor (wrapper/vst3_editor.c: the MPC skin in the plugin window) is built in when the port's skin has been built
 # (build_port.sh writes <vst.json folder>/build/skin/<vendor> - VST - <name>/, or set VST3_SKIN to a skin folder) and cairo,
 # FreeType and X11 are installed (pkg-config); otherwise the plugin has no editor and a DAW shows its generic one.
@@ -28,15 +29,14 @@ eval "$(python3 "$MV/tools/gen_vst.py" "$CFG" --shell)"
 python3 "$MV/tools/gen_vst.py" "$CFG" --params-h
 ADAPTER_SRC=""
 [ -n "$ADAPTER" ] && ADAPTER_SRC="$MV/adapters/$ADAPTER/${ADAPTER}_engine.c"
-CC=gcc; CXX=g++; STRIP=strip; PIC="-fPIC -fvisibility=hidden"
+CC=gcc; CXX=g++; STRIP=strip; PIC="-fPIC -fvisibility=hidden"; DEST="$HOME/.vst3"
 if [ "${VST3_TARGET:-}" = windows ]; then
   T=x86_64-w64-mingw32
   command -v $T-gcc >/dev/null || { echo "VST3_TARGET=windows needs mingw-w64 ($T-gcc)" >&2; exit 1; }
-  [ "${2:-}" != --install ] || { echo "--install is for Linux; copy the bundle to %CommonProgramFiles%\\VST3" >&2; exit 1; }
+  [ "${2:-}" != --install ] || { echo "--install is for Linux and macOS; copy the bundle to %CommonProgramFiles%\\VST3" >&2; exit 1; }
   CC=$T-gcc; CXX=$T-g++; STRIP=$T-strip; PIC=""; ARCH=x86_64-win
 elif [ "$(uname -s)" = Darwin ]; then
-  [ "${2:-}" != --install ] || { echo "--install is not supported on macOS yet" >&2; exit 1; }
-  CC=clang; CXX=clang++; STRIP="strip -x"; ARCH=MacOS   # -x: local symbols only, the exports stay
+  CC=clang; CXX=clang++; STRIP="strip -x"; ARCH=MacOS; DEST="$HOME/Library/Audio/Plug-Ins/VST3"   # -x: local symbols only, the exports stay
 else
   case "$(uname -m)" in
     x86_64) ARCH=x86_64-linux ;;
@@ -134,15 +134,15 @@ else
 fi
 echo "bundle: $ROOT/$BUNDLE"
 if [ "${2:-}" = --install ]; then
-  mkdir -p "$HOME/.vst3"
-  rm -rf "$HOME/.vst3/$NAME.vst3.new"
-  cp -r "$BUNDLE" "$HOME/.vst3/$NAME.vst3.new"
-  OLD_DATA="$HOME/.vst3/$NAME.vst3/Contents/$ARCH/$SUBDIR"
+  mkdir -p "$DEST"
+  rm -rf "$DEST/$NAME.vst3.new"
+  cp -R "$BUNDLE" "$DEST/$NAME.vst3.new"
+  OLD_DATA="$DEST/$NAME.vst3/Contents/$ARCH/$SUBDIR"
   if [ -n "$SUBDIR" ] && [ -d "$OLD_DATA" ]; then   # the user's data (kits, models) moves into the new bundle
-    rm -rf "$HOME/.vst3/$NAME.vst3.new/Contents/$ARCH/$SUBDIR"
-    mv "$OLD_DATA" "$HOME/.vst3/$NAME.vst3.new/Contents/$ARCH/$SUBDIR"
+    rm -rf "$DEST/$NAME.vst3.new/Contents/$ARCH/$SUBDIR"
+    mv "$OLD_DATA" "$DEST/$NAME.vst3.new/Contents/$ARCH/$SUBDIR"
   fi
-  rm -rf "$HOME/.vst3/$NAME.vst3"
-  mv "$HOME/.vst3/$NAME.vst3.new" "$HOME/.vst3/$NAME.vst3"
-  echo "installed: $HOME/.vst3/$NAME.vst3"
+  rm -rf "$DEST/$NAME.vst3"
+  mv "$DEST/$NAME.vst3.new" "$DEST/$NAME.vst3"
+  echo "installed: $DEST/$NAME.vst3"
 fi
