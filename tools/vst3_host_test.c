@@ -509,9 +509,9 @@ static void test_editor(plug_t *pl, void *so, const char *shots) {
     void *view = pl->e->createView(pl->ctrl, "editor");
     if (!view) { printf("editor: none\n"); return; }
     const PlugViewVtbl *v = VT(PlugViewVtbl, view);
-#ifdef __APPLE__   /* no window layer on macOS yet: every type is refused, so a DAW shows its generic view */
-    CHECK(v->isPlatformTypeSupported(view, "NSView") != kResultOk, "editor: claims NSView (no window layer on macOS yet)");
-    CHECK(v->attached(view, NULL, "NSView") != kResultOk, "editor: attached to an NSView (no window layer on macOS yet)");
+#ifdef __APPLE__   /* the Cocoa layer: NSView only, and only with a parent view */
+    CHECK(v->isPlatformTypeSupported(view, "NSView") == kResultOk, "editor: NSView not supported");
+    CHECK(v->attached(view, NULL, "NSView") != kResultOk, "editor: attached to a null NSView");
     CHECK(v->isPlatformTypeSupported(view, "X11EmbedWindowID") != kResultOk, "editor: claims X11EmbedWindowID on macOS");
 #else
     CHECK(v->isPlatformTypeSupported(view, "X11EmbedWindowID") == kResultOk, "editor: X11EmbedWindowID not supported");

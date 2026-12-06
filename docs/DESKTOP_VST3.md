@@ -96,8 +96,9 @@ repository.
 
 `wrapper/vst3_editor.c` draws the port's built skin in the plugin window: the same skin the device shows. It reads values
 and text from the engine, as the device does. It is built in when the port's skin has been built and cairo, FreeType and
-X11 are installed (`pkg-config cairo freetype2 x11`). On macOS cairo and FreeType are enough (Homebrew); there it has no
-window layer yet (2026-12-05), so it refuses every platform type and a DAW shows its generic view, but `--shots` draws.
+X11 are installed (`pkg-config cairo freetype2 x11`). On macOS cairo and FreeType are enough (Homebrew), with Cocoa for the
+window. The macOS window layer is in progress (2026-12-05): it accepts `NSView` and shows the page drawn when it is attached,
+at 1x, but has no redraw timer or mouse input yet; `--shots` draws as on Linux.
 
 - **Skin.** `tools/desktop_skin.py` flattens `TUI.json` into `Contents/Resources/skin/desktop.skin`: one line per image,
   filmstrip, button, label and touch area, in drawing order. It copies the images next to it, and the build adds the
@@ -118,7 +119,10 @@ window layer yet (2026-12-05), so it refuses every platform type and a DAW shows
 - **Host.** It is an X11 view (`X11EmbedWindowID`) in a child window of the host's, with its own X connection. Events and a
   33 ms redraw timer go through the host's `IRunLoop`, as the VST3 rule on Linux requires.
   - The window is a platform layer, `wrapper/vst3_editor_x11.c`, behind a few `win_*` functions (platform type, attach,
-    detach, resize, show the drawn page, pending input). Other platforms get a stub that refuses every platform type.
+    detach, resize, show the drawn page, pending input). On macOS the layer is `wrapper/vst3_editor_mac.m`, Objective-C
+    compiled on its own (`-fobjc-arc`) and reached through `wrapper/vst3_editor_mac.h`; its view class is named per port
+    and version (`MpcSkinView_<uid hex>_<version>`), since Objective-C class names are global in the DAW's process. Other
+    platforms get a stub that refuses every platform type.
     `vst3_editor.c` draws the page into an image and turns input into edits on every platform.
   - Edits reach the host as `beginEdit`/`performEdit`/`endEdit`, so they are automatable and undoable.
   - Read-only parameters and popup flags are kept by the plugin: a click on one is applied in the next `process()`.
@@ -140,7 +144,7 @@ window layer yet (2026-12-05), so it refuses every platform type and a DAW shows
 - that picking a program reads back and moves parameters
 - that CC 1 and pitch bend are mapped, and the readouts after them are printed
 - that a parameter set through `process()` survives `getState`/`setState` into a second instance
-- the editor: `createView`, the X11 platform type (on macOS, for now, every type refused), its size and the shape it keeps
+- the editor: `createView`, the X11 platform type (on macOS: `NSView`, refused without a parent view), its size and the shape it keeps
   when resized
 - the editor in a real X11 window that is never mapped (nothing shows on screen), when `DISPLAY` is set:
   - a fake host frame supplies an `IRunLoop`

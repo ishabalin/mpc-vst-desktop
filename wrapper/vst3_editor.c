@@ -1,6 +1,6 @@
 /* vst3_editor.c — the desktop VST3 editor: draws the port's MPC skin in the plugin window, with live values, and turns
  * clicks, drags and the mouse wheel into parameter changes. Included at the end of vst3_wrap.c when tools/build_vst3.sh
- * builds with -DVST3_EDITOR (it shares that file's statics), and linked with cairo, FreeType and X11 (no X11 on macOS).
+ * builds with -DVST3_EDITOR (it shares that file's statics), and linked with cairo, FreeType and X11 (Cocoa instead on macOS).
  *
  * The skin comes from tools/desktop_skin.py, which flattens the built skin (TUI.json) into <bundle>/Contents/Resources/skin/
  * desktop.skin and copies its images there: the same rules studio.py preview uses, so the window shows what the offline
@@ -12,9 +12,10 @@
  * values are read straight from the engine (under its lock) at most 30 times a second, and only a page whose values
  * changed is redrawn.
  *
- * The window itself is a platform layer behind the win_* functions below: vst3_editor_x11.c on Linux; elsewhere (macOS, for
- * now) a stub that refuses every platform type. This file draws the page into an image (v->back) and turns input into
- * edits; the layer shows that image and feeds it input.
+ * The window itself is a platform layer behind the win_* functions below: vst3_editor_x11.c on Linux (#included);
+ * vst3_editor_mac.m on macOS (Objective-C, compiled on its own, through vst3_editor_mac.h); elsewhere a stub that refuses
+ * every platform type. This file draws the page into an image (v->back) and turns input into edits; the layer shows that
+ * image and feeds it input.
  *
  * mpc_vst3_snapshot() renders a page to a PNG without any window (tools/vst3_host_test.c --shots). */
 #include <cairo.h>
@@ -325,7 +326,7 @@ static uint64_t page_hash(skin_t *s, v3_t *w, int tab) {
 }
 
 /* ---- the view ------------------------------------------------------------------------------------------------------ */
-typedef struct {
+typedef struct mpc_view {
     const PlugViewVtbl *vt;
     const EventHandlerVtbl *ev;
     const TimerHandlerVtbl *tm;
@@ -536,9 +537,41 @@ static void tm_timer(void *s) { tick(VIEW(s, tm)); }
 static const EventHandlerVtbl ev_vtbl = { pe_q, pe_ref, pe_rel, ev_fd };
 static const TimerHandlerVtbl tm_vtbl = { pt_q, pt_ref, pt_rel, tm_timer };
 
-#ifdef __linux__
+#if defined(__linux__)
 #include "vst3_editor_x11.c"
-#else   /* no window layer here yet (macOS): every platform type is refused, so a DAW shows its generic view; --shots still draws */
+#elif defined(__APPLE__)   /* Cocoa: input and drawing on the main thread, the host's UI thread, so edits use performEdit */
+#include "vst3_editor_mac.h"
+static int win_platform(const char *type) { return mac_platform(type); }
+static int win_attach(view_t *v, void *parent, const char *type) {
+    (void)type;
+    v->win = mac_attach(v, parent, v->width, v->height);
+    if (!v->win) return 0;
+    v->host_thread = 1;
+    tick(v);   /* the first page */
+    return 1;
+}
+static void win_detach(view_t *v) {
+    if (v->win) { mac_detach(v->win); v->win = NULL; v->host_thread = 0; }
+    pthread_mutex_lock(&v->lock);
+    if (v->back) { cairo_surface_destroy(v->back); v->back = NULL; }
+    pthread_mutex_unlock(&v->lock);
+}
+static void win_resize(view_t *v) { mac_resize(v->win, v->width, v->height); }
+static void win_invalidate(view_t *v) { mac_invalidate(v->win); }
+static void win_events(view_t *v) { (void)v; (void)press; (void)motion; (void)unpress; (void)wheel; }   /* input comes as calls */
+void mpc_ed_tick(view_t *v) { tick(v); }
+int mpc_ed_back(view_t *v, const uint8_t **data, int *width, int *height, int *stride) {
+    pthread_mutex_lock(&v->lock);
+    if (!v->back) { pthread_mutex_unlock(&v->lock); return 0; }
+    cairo_surface_flush(v->back);
+    *data = cairo_image_surface_get_data(v->back);
+    *width = cairo_image_surface_get_width(v->back);
+    *height = cairo_image_surface_get_height(v->back);
+    *stride = cairo_image_surface_get_stride(v->back);
+    return 1;
+}
+void mpc_ed_back_done(view_t *v) { pthread_mutex_unlock(&v->lock); }
+#else   /* no window layer here: every platform type is refused, so a DAW shows its generic view; --shots still draws */
 static int win_platform(const char *type) { (void)type; return 0; }
 static int win_attach(view_t *v, void *parent, const char *type) { (void)v; (void)parent; (void)type; return 0; }
 static void win_detach(view_t *v) { if (v->back) { cairo_surface_destroy(v->back); v->back = NULL; } }

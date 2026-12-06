@@ -15,8 +15,9 @@
 # The editor (wrapper/vst3_editor.c: the MPC skin in the plugin window) is built in when the port's skin has been built
 # (build_port.sh writes <vst.json folder>/build/skin/<vendor> - VST - <name>/, or set VST3_SKIN to a skin folder) and cairo,
 # FreeType and X11 are installed (pkg-config); otherwise the plugin has no editor and a DAW shows its generic one. On macOS
-# cairo and FreeType are enough (Homebrew): the editor is built and draws pages (test_vst3.sh --shots), but it has no window
-# layer yet, so it refuses every platform type and a DAW still shows its generic view.
+# cairo and FreeType are enough (Homebrew), and the window layer is wrapper/vst3_editor_mac.m (Cocoa), compiled on its own
+# with -fobjc-arc; its view class is named per port and version (MpcSkinView_<uid hex>_<version>), since Objective-C class
+# names are global in the DAW's process.
 # VST3_TARGET=windows cross-builds a 64-bit Windows bundle (<name>.vst3/Contents/x86_64-win/<name>.vst3) with mingw-w64
 # (x86_64-w64-mingw32-gcc/g++); the engine, winpthreads and the C++ runtime are linked in statically, so the DLL stands alone.
 # No editor yet on Windows (a DAW shows its generic parameter view); --install is not supported there (copy the bundle to
@@ -67,10 +68,11 @@ if [ -z "$SKIN" ]; then
   echo "editor: none (no built skin in $PORT/build/skin; run build_port.sh, or set VST3_SKIN)"
 elif [ "$ARCH" = x86_64-win ]; then
   echo "editor: none (not on Windows yet)"
-elif [ "$ARCH" = MacOS ]; then   # no window layer yet: the editor is built and draws (--shots), but refuses every platform type
+elif [ "$ARCH" = MacOS ]; then   # the Cocoa window layer: no X11
   if pkg-config --exists cairo freetype2; then
     EDITOR_CF="-DVST3_EDITOR $(pkg-config --cflags cairo freetype2)"
-    EDITOR_LIBS="$(pkg-config --libs cairo freetype2)"
+    EDITOR_LIBS="$(pkg-config --libs cairo freetype2) -framework Cocoa"
+    VIEW_CLASS="$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print("MpcSkinView_%s_%d" % (c["uid"].encode().hex(), int(c.get("version", 0))))' "$CFG")"
   else
     echo "editor: none (cairo and freetype2 are needed: brew install cairo freetype pkgconf)"
   fi
@@ -97,6 +99,12 @@ for f in "$HERE/wrapper/vst3_wrap.c" $ADAPTER_SRC; do
   $CC $OPT -std=gnu11 $EDITOR_CF -I"$HERE/wrapper" -I"$MV/wrapper" -I"$PORT/build" -c "$f" -o "$o"
   OBJS="$OBJS $o"
 done
+if [ "$ARCH" = MacOS ] && [ -n "$EDITOR_CF" ]; then
+  o="$OBJ/vst3_editor_mac.m.o"
+  $CC $OPT -fobjc-arc -DMPC_VIEW_CLASS="$VIEW_CLASS" -I"$HERE/wrapper" -c "$HERE/wrapper/vst3_editor_mac.m" -o "$o"
+  OBJS="$OBJS $o"
+  echo "editor: Cocoa, view class $VIEW_CLASS"
+fi
 if [ "$ARCH" = x86_64-win ]; then
   SO="$BUNDLE/Contents/$ARCH/$NAME.vst3"
   $CXX -shared $LDSAN $OBJS $LIBS -static -lpthread -Wl,--no-undefined -o "$SO"

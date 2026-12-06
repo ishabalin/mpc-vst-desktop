@@ -1,0 +1,77 @@
+/* vst3_editor_mac.m — the editor's Cocoa window layer: a child NSView in the host's NSView that shows the editor's back
+ * buffer. Compiled on its own by tools/build_vst3.sh (clang -fobjc-arc, -DMPC_VIEW_CLASS=...), linked with Cocoa; it talks to
+ * vst3_editor.c through vst3_editor_mac.h only. Hosts call attached()/removed()/onSize() on the main thread, and drawing
+ * happens there too.
+ *
+ * The class name is global in the process: two plugins built from this wrapper, each with an MpcSkinView, would share one
+ * class, picked by the runtime. build_vst3.sh names it per port and version (MpcSkinView_<uid hex>_<version>). */
+#import <Cocoa/Cocoa.h>
+#include "vst3_editor_mac.h"
+
+#ifndef MPC_VIEW_CLASS
+#error "MPC_VIEW_CLASS must be set (build_vst3.sh: -DMPC_VIEW_CLASS=MpcSkinView_<uid>_<version>)"
+#endif
+
+@interface MPC_VIEW_CLASS : NSView {
+@public
+    struct mpc_view *ed;   /* not owned: the editor's view outlives this one (mac_detach() comes from its removed()) */
+}
+@end
+
+@implementation MPC_VIEW_CLASS
+- (BOOL)isFlipped { return YES; }   /* top-left origin, as the skin's */
+- (BOOL)isOpaque { return YES; }
+
+/* The back buffer at 1x: cairo's RGB24 is 32-bit native-endian xRGB, which CoreGraphics reads as little-endian, alpha
+ * (skipped) first. The image is a copy, made under the editor's lock; the context is flipped (isFlipped), so the image is
+ * drawn upside down within a flip of its own. */
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
+    NSRect b = [self bounds];
+    CGContextSetRGBFillColor(cg, 0, 0, 0, 1);
+    CGContextFillRect(cg, NSRectToCGRect(b));
+    const uint8_t *data;
+    int w, h, stride;
+    if (!ed || !mpc_ed_back(ed, &data, &w, &h, &stride)) return;
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef bm = CGBitmapContextCreate((void *)data, (size_t)w, (size_t)h, 8, (size_t)stride, rgb,
+                                            (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGImageRef im = bm ? CGBitmapContextCreateImage(bm) : NULL;
+    mpc_ed_back_done(ed);
+    if (im) {
+        CGContextSaveGState(cg);
+        CGContextTranslateCTM(cg, 0, h);
+        CGContextScaleCTM(cg, 1, -1);
+        CGContextDrawImage(cg, CGRectMake(0, 0, w, h), im);
+        CGContextRestoreGState(cg);
+        CGImageRelease(im);
+    }
+    if (bm) CGContextRelease(bm);
+    CGColorSpaceRelease(rgb);
+}
+@end
+
+int mac_platform(const char *type) { return !strcmp(type, "NSView"); }
+
+struct win *mac_attach(struct mpc_view *v, void *parent, int width, int height) {
+    NSView *p = (__bridge NSView *)parent;
+    if (!p || ![p isKindOfClass:[NSView class]]) return NULL;
+    MPC_VIEW_CLASS *view = [[MPC_VIEW_CLASS alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+    view->ed = v;
+    [p addSubview:view];
+    return (__bridge_retained struct win *)view;   /* the editor holds it until mac_detach() */
+}
+
+void mac_detach(struct win *x) {
+    MPC_VIEW_CLASS *view = (__bridge_transfer MPC_VIEW_CLASS *)x;   /* released at the end of this scope */
+    view->ed = NULL;
+    [view removeFromSuperview];
+}
+
+void mac_resize(struct win *x, int width, int height) {
+    NSView *view = (__bridge NSView *)x;
+    [view setFrameSize:NSMakeSize(width, height)];
+}
+
+void mac_invalidate(struct win *x) { [(__bridge NSView *)x setNeedsDisplay:YES]; }
