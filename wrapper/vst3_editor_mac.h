@@ -14,7 +14,7 @@ int mac_platform(const char *type);   /* 1 for "NSView" */
 /* a child view of parent, ticking the editor (mpc_ed_tick) every 33 ms; NULL if none */
 struct win *mac_attach(struct mpc_view *v, void *parent, int width, int height);
 void mac_detach(struct win *x);       /* stop the ticks, remove the view from its parent and release it */
-void mac_resize(struct win *x, int width, int height);
+void mac_resize(struct win *x, int width, int height);   /* the view's new frame size, in points (onSize) */
 void mac_invalidate(struct win *x);   /* the back buffer holds a new page: draw it at the next display */
 
 /* the editor (vst3_editor.c), for the layer */

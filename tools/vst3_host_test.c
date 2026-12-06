@@ -536,7 +536,9 @@ typedef int (*snap_fn)(void *component, int tab, double scale, const char *png);
  * the view draws the page, at the window's backing scale (its pixels match mpc_vst3_snapshot() at that scale: on a Retina
  * screen, 2 × 2 pixels per skin pixel, not the 1x page scaled up), follows a value changed through process(), that a drag on the first page's first knob moves
  * it, as do a mouse wheel notch and a trackpad's points adding up to one, and that the click's edit, sent back through
- * process() as a DAW does, sets the parameter. Not covered: acceptsFirstMouse: (this window never becomes key, and AppKit
+ * process() as a DAW does, sets the parameter. Every other round resizes the view to 3/4 (onSize, after the window's
+ * content) before the click, which must land all the same; the second round checks the view shows the page at the new size
+ * at once, and again back at full size. Not covered: acceptsFirstMouse: (this window never becomes key, and AppKit
  * delivers its first click either way); natural scrolling and trackpad momentum (sendEvent: drops momentum events that
  * follow no real gesture). Built as Objective-C (ARC) by tools/test_vst3.sh on macOS. */
 #import <Cocoa/Cocoa.h>
@@ -632,6 +634,16 @@ static void set_via_process(plug_t *pl, int p, double v) {   /* as DAW automatio
     run(pl, buf[0], buf[1], buf[2], buf[3], 128, &pc, NULL, NULL);
 }
 
+/* As a DAW resizes a plugin window: the size the view agrees to (checkSizeConstraint), the host's own view (here the
+ * window's content) at that size, then onSize(). Returns the scale the page should now be drawn at (new width / full). */
+static double resize_view(NSWindow *w, void *view, const PlugViewVtbl *v, const ViewRect *full, int width) {
+    ViewRect q = { 0, 0, width, full->bottom };
+    v->checkSizeConstraint(view, &q);
+    [w setContentSize:NSMakeSize(q.right, q.bottom)];
+    CHECK(v->onSize(view, &q) == kResultOk, "editor (Cocoa): onSize %dx%d", q.right, q.bottom);
+    return (double)q.right / full->right;
+}
+
 static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
     @autoreleasepool {
     [NSApplication sharedApplication];
@@ -652,8 +664,8 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
     double radio_was = t.p >= 0 ? pl->e->getParamNormalized(pl->ctrl, (uint32_t)t.p) : 0;   /* restored after the click */
     fake_handler_t fh = { &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
     pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
-    int rounds = 0, follow_ms = -1, clicked = 0, dragged = -1, snap_largest = -1;
-    long snap_off = -1, snap_w = 0, snap_h = 0;
+    int rounds = 0, follow_ms = -1, clicked = 0, dragged = -1, snap_largest = -1, resized = 0;
+    long snap_off = -1, snap_w = 0, snap_h = 0, small_off = -1, small_w = 0, small_h = 0, big_off = -1;
     double lit = -1, backing = win.backingScaleFactor, drag_from = 0, drag_to = 0, click_set = -1, wheel_line = -1, wheel_px = -1;
     for (; rounds < 20; rounds++) @autoreleasepool {
         void *view = pl->e->createView(pl->ctrl, "editor");
@@ -745,10 +757,35 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
                 turns(2);
             }
         }
+        /* Every other round the view is resized to 3/4 before the click, which then lands at 3/4 of the skin's
+         * coordinates. In round 2 the view must show the page at the new size at once, with no tick in between (drawn at
+         * 3/4 × the backing scale, so it matches the snapshot at that scale), and again after growing back to full size. */
+        double k = 1;
+        if (rounds % 2 && child) {
+            int largest = -1;
+            k = resize_view(win, view, v, &r, r.right * 3 / 4);
+            CHECK(NSEqualSizes(child.frame.size, content.bounds.size), "editor (Cocoa): after onSize the view is %gx%g, "
+                  "not %gx%g", child.frame.size.width, child.frame.size.height, content.bounds.size.width, content.bounds.size.height);
+            if (rounds == 1) {
+                snap_fn snap = (snap_fn)dlsym(so, "mpc_vst3_snapshot");
+                small_off = against_snapshot(grab(child), pl, snap, backing * k, SNAP_TOL, &largest, &small_w, &small_h);
+                CHECK(small_off >= 0 && small_off <= small_w * small_h / 10000, "editor (Cocoa): resized to %g, the view's "
+                      "%ldx%ld pixels are not page 1 at %g × %g (%ld pixels differ by more than %d, largest %d)", k, small_w,
+                      small_h, k, backing, small_off, SNAP_TOL, largest);
+                long bw, bh;
+                resize_view(win, view, v, &r, r.right);
+                big_off = against_snapshot(grab(child), pl, snap, backing, SNAP_TOL, &largest, &bw, &bh);
+                CHECK(big_off >= 0 && big_off <= bw * bh / 10000, "editor (Cocoa): back at full size, the view's %ldx%ld "
+                      "pixels are not page 1 (%ld pixels differ by more than %d, largest %d)", bw, bh, big_off, SNAP_TOL, largest);
+                k = resize_view(win, view, v, &r, r.right * 3 / 4);
+            }
+            resized++;
+            turns(2);
+        }
         if (t.p >= 0) {   /* the page's tab, then the button: one whole edit, through the host */
             fh = (fake_handler_t){ &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
-            click(win, (t.tab + 0.5) * r.right / t.tabs, 22);
-            click(win, t.x, t.y + 44);
+            click(win, (t.tab + 0.5) * r.right / t.tabs * k, 22 * k);
+            click(win, t.x * k, (t.y + 44) * k);
             int ok = fh.begins == 1 && fh.edits == 1 && fh.ends == 1 && fh.id == (uint32_t)t.p && fabs(fh.value - t.want) < 1e-6;
             CHECK(ok, "editor (Cocoa): in round %d the click reached the host as %d begin / %d perform / %d end on %u = %g "
                   "(want 1/1/1 on %d = %g)", rounds + 1, fh.begins, fh.edits, fh.ends, fh.id, fh.value, t.p, t.want);
@@ -766,6 +803,7 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
         CHECK(v->removed(view) == kResultOk, "editor (Cocoa): removed");
         CHECK(content.subviews.count == 0, "editor (Cocoa): its view outlived removed() in round %d", rounds + 1);
         CHECK(v->release(view) == 0, "editor (Cocoa): view still referenced after release in round %d", rounds + 1);
+        [win setContentSize:NSMakeSize(r.right, r.bottom)];   /* a new view opens at the skin's size */
     }
     pl->e->setComponentHandler(pl->ctrl, NULL);
     [win close];
@@ -778,6 +816,8 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
     if (dragged >= 0) printf(", a drag moved parameter %d from %g to %g in %d edits, a wheel notch to %g, 12 trackpad points "
                              "to %g", t.dp, drag_from, drag_to, dragged, wheel_line, wheel_px);
     else printf(", no knob on page 1");
+    printf(", resized to 3/4 in %d rounds (%ldx%ld: %ld pixels off; back at full size: %ld)", resized, small_w, small_h,
+           small_off, big_off);
     if (t.p >= 0) printf(", a click on page %d reached the host in %d of %d rounds and set parameter %d to %g\n", t.tab + 1,
                          clicked, rounds, t.p, click_set);
     else printf(", no radio button to click\n");

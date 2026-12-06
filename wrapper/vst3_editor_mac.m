@@ -9,6 +9,9 @@
  * reports to the editor when it moves to a window and whenever the backing changes (a window dragged to a screen with
  * another scale), and drawRect: shows it pixel for pixel. Mouse points go to the editor as they are.
  *
+ * Resizing: the host sizes its own view and calls onSize(); the editor sets this view's frame (mac_resize) and redraws the
+ * back buffer at the new size × backing scale at once, so the next display already shows the page at the new size.
+ *
  * The class name is global in the process: two plugins built from this wrapper, each with an MpcSkinView, would share one
  * class, picked by the runtime. build_vst3.sh names it per port and version (MpcSkinView_<uid hex>_<version>). */
 #import <Cocoa/Cocoa.h>

@@ -357,7 +357,7 @@ static void ui_set(view_t *v, int p, double val, int phase);
 static int win_platform(const char *type);                     /* 1 if the layer can attach to this platform type */
 static int win_attach(view_t *v, void *parent, const char *type);   /* 1 if v->win is set up and ticks will come */
 static void win_detach(view_t *v);       /* stop the ticks, free v->back and the window, then v->win; NULL is fine */
-static void win_resize(view_t *v);       /* v->width/v->height changed */
+static void win_resize(view_t *v);       /* v->width/v->height changed; v->dirty is set */
 static void win_invalidate(view_t *v);   /* v->back holds a new page: show it */
 static void win_events(view_t *v);       /* handle pending input (press, motion, unpress, wheel) at the start of a tick */
 
@@ -562,7 +562,8 @@ static void win_detach(view_t *v) {
     if (v->back) { cairo_surface_destroy(v->back); v->back = NULL; }
     pthread_mutex_unlock(&v->lock);
 }
-static void win_resize(view_t *v) { mac_resize(v->win, v->width, v->height); }
+/* The new size now, not at the next tick: AppKit shows the view at its new frame at the next display, which may come first */
+static void win_resize(view_t *v) { mac_resize(v->win, v->width, v->height); redraw(v); }
 static void win_invalidate(view_t *v) { mac_invalidate(v->win); }
 static void win_events(view_t *v) { (void)v; }   /* input comes as calls: mpc_ed_mouse(), mpc_ed_wheel() */
 void mpc_ed_tick(view_t *v) { tick(v); }
@@ -634,7 +635,7 @@ static tresult pv_on_size(void *s, ViewRect *r) {
     pthread_mutex_lock(&v->lock);
     v->width = r->right - r->left;
     v->height = r->bottom - r->top;
-    if (v->win) { win_resize(v); v->dirty = 1; }
+    if (v->win) { v->dirty = 1; win_resize(v); }   /* a layer that redraws at once clears it */
     pthread_mutex_unlock(&v->lock);
     return kResultOk;
 }

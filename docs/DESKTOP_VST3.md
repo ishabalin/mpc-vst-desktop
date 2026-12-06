@@ -100,8 +100,9 @@ X11 are installed (`pkg-config cairo freetype2 x11`). On macOS cairo and FreeTyp
 window. The macOS window layer is in progress (2026-12-06): it accepts `NSView`, draws the page at the screen's backing
 scale (sizes and mouse points stay in points; on Retina the page is drawn at 2 × 2 pixels per point, so text is sharp, and
 again when the window moves to a screen with another scale), follows value
-changes (a 33 ms `NSTimer` on the main run loop, in the common modes) and takes clicks and drags (edits go to the host with
-`performEdit`, on the main thread) and the wheel; `--shots` draws as on Linux.
+changes (a 33 ms `NSTimer` on the main run loop, in the common modes), takes clicks and drags (edits go to the host with
+`performEdit`, on the main thread) and the wheel, and resizes (`onSize` sets the child view's frame and redraws the page at
+the new size at once); `--shots` draws as on Linux.
 
 - **Skin.** `tools/desktop_skin.py` flattens `TUI.json` into `Contents/Resources/skin/desktop.skin`: one line per image,
   filmstrip, button, label and touch area, in drawing order. It copies the images next to it, and the build adds the
@@ -169,7 +170,11 @@ changes (a 33 ms `NSTimer` on the main run loop, in the common modes) and takes 
   trackpad points, with no edit after the first 6. (Scroll events are made from a mouse event for the window, with the
   scroll fields of one CoreGraphics made: a scroll `CGEvent` alone has no window, so `sendEvent:` drops it.) Each round
   then clicks a page tab and a list option, sent to the window as AppKit's event loop would: one `beginEdit`/`performEdit`/`endEdit` each round, and in the first the value must move once
-  `process()` runs. `removed()` must take the child view away. Not covered: `acceptsFirstMouse:` (the test window never
+  `process()` runs. Every other round first resizes the view to 3/4 as a DAW does (`checkSizeConstraint`, the window's
+  content, then `onSize`): the child view must take the new size and the click, at 3/4 of the skin's coordinates, must
+  land all the same. In the second round the view must show page 1 at the new size with no timer tick in between
+  (1920 x 1008 at backing scale 2 for RMXXXL: identical to the snapshot at 1.5 on 2026-12-06; without the redraw in
+  `onSize` 49 % of the pixels differ), and again after growing back to full size. `removed()` must take the child view away. Not covered: `acceptsFirstMouse:` (the test window never
   becomes key and the app never activates, so AppKit delivers the first click either way), natural scrolling, and trackpad
   momentum (`sendEvent:` drops momentum events that follow no real gesture); those are DAW checks
 
