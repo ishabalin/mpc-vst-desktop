@@ -2,21 +2,22 @@
 
 > Moved from mpc-vst-plugins on 2026-11-06. Paths to `docs/NOTES.md`, `docs/CATALOG.md`, `docs/EMULATOR_PORTS.md`, `tools/build_port.sh`, `tools/gen_vst.py`, `tools/studio.py`, `wrapper/engine.h`, `wrapper/vst2_wrap.c`, `adapters/` and `poc/<probe>/` are in that repo: the `mpc-vst-plugins/` submodule here.
 
-Any port built from a `vst.json` with the generic wrapper can also be built as a VST3 plugin for a desktop DAW on Linux,
-from the same engine and parameters. This is for local use beside the device build: MPC OS loads only VST2
+Any port built from a `vst.json` with the generic wrapper can also be built as a VST3 plugin for a desktop DAW on Linux
+and macOS (below), from the same engine and parameters. This is for local use beside the device build: MPC OS loads only VST2
 (docs/NOTES.md, "VST3: not supported by MPC OS"), so `tools/build_port.sh` stays the build that goes to a device, and
 nothing here changes it.
 
 ```sh
 tools/build_vst3.sh <port>/vst.json             # <port>/build/vst3/<name>.vst3 (mpc-vst-plugins from the submodule or MPC_VST_PLUGINS)
-tools/build_vst3.sh <port>/vst.json --install   # and copy it to ~/.vst3
+tools/build_vst3.sh <port>/vst.json --install   # and copy it to ~/.vst3 (macOS: ~/Library/Audio/Plug-Ins/VST3)
 tools/test_vst3.sh <port>/vst.json              # offline test under ASan/UBSan (below)
 ```
 
 Build the port's skin first with `tools/build_port.sh` (it writes `build/skin/`), or set `VST3_SKIN` to a built skin folder.
 The plugin window then shows that skin (below). Without a skin it has no editor, and the DAW shows its generic parameter view.
 
-It uses the host's `gcc`/`g++`, with no Docker, and builds for the machine it runs on (x86_64 or aarch64 Linux). Ports with
+It uses the host's `gcc`/`g++` (clang on macOS), with no Docker, and builds for the machine it runs on (x86_64 or
+aarch64 Linux, arm64 macOS). Ports with
 their own hand-written wrapper, or no `params`/`build.sources` in `vst.json`, are not covered.
 
 **Status (2026-10-30):** the wrapper and its editor pass their tests offline. Six ports load in Reaper 7.82 on Linux
@@ -46,6 +47,50 @@ What is not done:
 - **Engines are POSIX code.** The wrapper builds, but an engine that includes `dlfcn.h`, `unistd.h`, ALSA or similar
   (the Maschine engine does) needs those parts guarded for `_WIN32` first. Self-contained engines such as the probes build as is.
 - No installer or catalog entry for Windows binaries.
+
+## macOS (2026-12-06, Ableton Live 12 on an Apple silicon Mac)
+
+On a Mac `tools/build_vst3.sh` builds with clang a bundle `<name>.vst3/Contents/MacOS/<name>` (`-bundle`, arm64) that
+exports `GetPluginFactory`, `bundleEntry` and `bundleExit`. It writes `Contents/Info.plist` (identifier
+`com.<vendor>.vst3.<name>`, version from `vst.json`) and `Contents/PkgInfo`, strips local symbols and signs the bundle
+ad hoc (`codesign --sign -`). The plugin finds its own folder with `dladdr` (`wrapper/vst3_plugin_dir.h`), since
+mpc-vst-plugins' `plugin_dir.h` reads `/proc/self/maps`. `--install` copies the bundle to `~/Library/Audio/Plug-Ins/VST3/`
+and keeps the data in a `MODULE_SUBDIR` folder (`Contents/MacOS/<subdir>`), as on Linux. Files added there after signing
+make `codesign --verify` fail ("a sealed resource is missing or invalid"), but a DAW still loads the bundle (checked with
+a probe loader signed as DAWs are). The editor (below) needs Homebrew's `pkgconf`, `cairo` and `freetype`. Its window layer
+is Cocoa (`wrapper/vst3_editor_mac.m`).
+
+`tools/test_vst3.sh` runs on the Mac under ASan/UBSan (with no leak check: macOS has no LeakSanitizer), including the
+Cocoa editor test (see Testing). Steinberg's `validator` (VST3 SDK 3.8.1, built outside the repo) gives RMXXXL 537 passed,
+0 failed (2026-12-05), as on Linux.
+
+**In a DAW (RMXXXL, Ableton Live 12.4.16 Standard, macOS 27.2, arm64, 2026-12-06):** the owner went through the checklist
+and it passes:
+
+- the scan lists the plugin under its vendor
+- sound is processed at 44.1, 48 and 96 kHz with no clicks, and the delay compensation is right
+- the editor opens with the skin and every page, and text is sharp on Retina
+- the first click on the editor, while Live's main window has focus, changes the knob
+- knobs drag, and the mouse wheel and trackpad step values
+- popups, option lists, automation and preset changes all show in the skin
+- resizing keeps the skin's shape
+- the editor survives closing and reopening, deleting the device while it is open, and two instances
+- the state comes back after save and reopen
+- tempo sync follows the set
+
+Live lists a plug-in's parameters by itself only up to 64. RMXXXL reports 2161 (81, plus 2080 hidden MIDI CC, pressure and
+bend parameters), so its parameters appear in Live's device panel and automation chooser only through Configure, after
+being moved in the skin. Live 11.3.43 loaded the bundle and passed sound on 2026-12-05, before the editor existed. The
+editor was not tried in Live 11.
+
+What is not done:
+
+- **Homebrew at run time.** The bundle links Homebrew's `libcairo` and `libfreetype`, so it runs only on a Mac that has
+  them; static cairo and FreeType would remove that.
+- **arm64 only, ad hoc signed.** No universal binary, no Developer ID signature or notarization: fine on the Mac that
+  built it, not for handing out.
+- **One port in a DAW.** Only RMXXXL has been tried in Live; other ports are covered by the offline test only.
+- Moving the editor between a Retina and a 1x screen (`viewDidChangeBackingProperties`) has not been checked in a DAW.
 
 ## How it maps onto VST3
 
@@ -97,7 +142,7 @@ repository.
 `wrapper/vst3_editor.c` draws the port's built skin in the plugin window: the same skin the device shows. It reads values
 and text from the engine, as the device does. It is built in when the port's skin has been built and cairo, FreeType and
 X11 are installed (`pkg-config cairo freetype2 x11`). On macOS cairo and FreeType are enough (Homebrew), with Cocoa for the
-window. The macOS window layer is in progress (2026-12-06): it accepts `NSView`, draws the page at the screen's backing
+window. The macOS window layer (done 2026-12-06, checked in Live 12: see "macOS") accepts `NSView`, draws the page at the screen's backing
 scale (sizes and mouse points stay in points; on Retina the page is drawn at 2 × 2 pixels per point, so text is sharp, and
 again when the window moves to a screen with another scale), follows value
 changes (a 33 ms `NSTimer` on the main run loop, in the common modes), takes clicks and drags (edits go to the host with
