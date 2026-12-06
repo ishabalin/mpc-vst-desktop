@@ -65,6 +65,9 @@ repository.
   - Popup flags are left out (screen-only).
   - Option lists are list parameters, and whole numbers are stepped.
   - Text readouts (`"display": "string"`) are read-only parameters whose text is the engine's.
+  - A `dynamic_display` parameter shows the engine's text for its current value (RMXXXL's MIDI Root: `C1`) and a number
+    for any other. Text typed into the host reads back when it is the current value's name or a number. Any other name
+    is refused rather than read as 0 (2026-12-05, offline).
   - Host changes are applied in `process()` at the block start.
   - Values the engine changes by itself go back to the host through `outputParameterChanges`. That covers presets,
     `display_rev`, `mpc_engine_changed`, CC-mapped parameters and momentary releases.

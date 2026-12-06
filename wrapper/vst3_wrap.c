@@ -926,6 +926,17 @@ static tresult ctrl_value_by_string(void *s, uint32_t id, char16 *str, double *v
     if (!is_param(id)) return kInvalidArgument;
     const param_t *p = &PARAMS[id];
     if (p->string_display) { *v = get_norm(FROM(s, ctrl), (int)id); return kResultOk; }   /* a readout's text is its current value */
+    if (p->dynamic_display) {
+        /* the engine names only the current value ("C1"): that text reads back as it; other names can't be mapped, so are refused
+         * (not read as 0); a number still works, as value_text shows the other values as numbers */
+        char k2[96], tmp[128], *end;
+        snprintf(k2, sizeof k2, "%s_display", p->key);
+        if (eng_get(FROM(s, ctrl), k2, tmp, sizeof tmp) > 0 && !strcasecmp(buf, tmp)) {
+            *v = get_norm(FROM(s, ctrl), (int)id);
+            return kResultOk;
+        }
+        if (!p->nopts && (strtod(buf, &end), end == buf)) return kResultFalse;
+    }
     *v = str_to_norm(p, buf, 1);
     return kResultOk;
 }
