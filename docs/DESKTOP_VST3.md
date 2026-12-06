@@ -146,6 +146,12 @@ X11 are installed (`pkg-config cairo freetype2 x11`).
 `--shots <dir>` also writes every page as the editor draws it to `<dir>/page<N>.png`, after the audio and MIDI tests so
 readouts show something. Use it to look over a skin without a DAW.
 
+`tools/compare_shots.py <a> <b> [--diff <dir>]` (Pillow) compares two such folders. Without `--diff`, the pages must
+match in count, size and every pixel, or it exits 1: use it for a change that must not alter the drawing, with both runs
+in the same container (rendering there is deterministic: two runs give byte-identical PNGs, checked 2026-12-05). With
+`--diff`, it writes `<dir>/page<N>.png` as `<a>` | `<b>` | `<a>` in dimmed grey with differing pixels in red, and
+always exits 0: use it where cairo, FreeType or hinting differ (Linux vs macOS) and look over the result by eye.
+
 `tools/test_vst3_docker.sh <port>/vst.json [--passthrough] [--shots <dir>]` runs the same test in a Debian trixie arm64
 container under Xvfb, so the X11 window test runs from a Mac or any Docker host. The image is built on first use and kept
 under a tag named after its recipe's hash. This repo, the port's folder and mpc-vst-plugins are mounted at their host paths,
