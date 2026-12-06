@@ -6,6 +6,8 @@
 # (an analyser), so its output must equal its input delayed by the reported latency. With VST3_VALIDATOR set to Steinberg's
 # `validator` (built from the VST3 SDK, outside this repo), the normal build is also run through `validator -e`.
 # VST3_TARGET=windows cross-builds the Windows bundle (no sanitizers) and runs the same test under Wine (wine and mingw-w64 needed).
+# On macOS it builds with clang and loads Contents/MacOS/<name> through bundleEntry; ASan's leak check is off there (no
+# LeakSanitizer), and the X11 window test is Linux-only.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"   # this repo (mpc-vst-desktop)
 # mpc-vst-plugins: the engine contract, gen_vst.py, adapters and fonts. The pinned submodule, or MPC_VST_PLUGINS=<checkout>.
@@ -21,15 +23,20 @@ if [ "${VST3_TARGET:-}" = windows ]; then
   WINEDEBUG=-all exec wine ./vst3_host_test.exe "Z:$D/$NAME.vst3/Contents/x86_64-win/$NAME.vst3" "${@:2}"
 fi
 VST3_SAN=1 "$HERE/tools/build_vst3.sh" "$CFG" | grep -v '^exported'
-case "$(uname -m)" in x86_64) ARCH=x86_64-linux ;; *) ARCH=aarch64-linux ;; esac
-SO="$ROOT/$PORT/build/vst3-san/$NAME.vst3/Contents/$ARCH/$NAME.so"
 TEST="$ROOT/$PORT/build/vst3-san/vst3_host_test"
-X11F=""
-pkg-config --exists x11 && X11F="-DHOST_X11 $(pkg-config --cflags --libs x11)"   # the editor in a hidden X11 window
-gcc -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -std=gnu11 -Wall -Wextra -I"$HERE/wrapper" -I"$MV/wrapper" \
-    "$HERE/tools/vst3_host_test.c" -ldl -lm $X11F -o "$TEST"
+if [ "$(uname -s)" = Darwin ]; then
+  SO="$ROOT/$PORT/build/vst3-san/$NAME.vst3/Contents/MacOS/$NAME"
+  CC=clang; LIBS="-lm"; LEAKS=0   # no LeakSanitizer on macOS
+else
+  case "$(uname -m)" in x86_64) ARCH=x86_64-linux ;; *) ARCH=aarch64-linux ;; esac
+  SO="$ROOT/$PORT/build/vst3-san/$NAME.vst3/Contents/$ARCH/$NAME.so"
+  CC=gcc; LIBS="-ldl -lm"; LEAKS=1
+  pkg-config --exists x11 && LIBS="$LIBS -DHOST_X11 $(pkg-config --cflags --libs x11)"   # the editor in a hidden X11 window
+fi
+$CC -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -std=gnu11 -Wall -Wextra -I"$HERE/wrapper" -I"$MV/wrapper" \
+    "$HERE/tools/vst3_host_test.c" $LIBS -o "$TEST"
 # the engine's own threads may still be winding down at exit; leaks inside the plugin show up as ASan errors either way
-ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1}" "$TEST" "$SO" "${@:2}"
+ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=$LEAKS}" "$TEST" "$SO" "${@:2}"
 if [ -n "${VST3_VALIDATOR:-}" ]; then
   "$HERE/tools/build_vst3.sh" "$CFG" >/dev/null
   "$VST3_VALIDATOR" -e "$ROOT/$PORT/build/vst3/$NAME.vst3" > "$ROOT/$PORT/build/vst3/validator.log" 2>&1 || true

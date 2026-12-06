@@ -3,6 +3,9 @@
  *
  *   vst3_host_test <plugin.so> [--passthrough] [--shots <dir>]
  *
+ * <plugin.so> is the bundle's binary: Contents/<arch>-linux/<name>.so, Contents/MacOS/<name> (entered through bundleEntry) or,
+ * on Windows, Contents/x86_64-win/<name>.vst3 (InitDll).
+ *
  * Checks: the factory and class; one object answers IComponent, IAudioProcessor and IEditController; every parameter's info
  * and text; audio at 44.1, 48 and 96 kHz in uneven block sizes (finite, sane level; an effect's bypass is its input delayed by
  * exactly getLatencySamples(); with --passthrough, an effect that passes audio unchanged must do so at that same delay, which
@@ -534,19 +537,25 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--shots") && i + 1 < argc) shots = argv[++i];
     }
 #ifdef _WIN32   /* Windows bundles export InitDll/ExitDll instead of ModuleEntry/ModuleExit */
+    const char *entry_name = "InitDll", *leave_name = "ExitDll";
     void *h = (void *)LoadLibraryA(argv[1]);
     if (!h) { printf("FAIL: LoadLibrary %s: error %lu\n", argv[1], GetLastError()); return 1; }
-    int (*entry)(void *) = (int (*)(void *))dlsym(h, "InitDll");   /* takes no argument; ignores the one passed */
-    int (*leave)(void) = (int (*)(void))dlsym(h, "ExitDll");
+    int (*entry)(void *) = (int (*)(void *))dlsym(h, entry_name);   /* takes no argument; ignores the one passed */
+    int (*leave)(void) = (int (*)(void))dlsym(h, leave_name);
 #else
     void *h = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!h) { printf("FAIL: dlopen: %s\n", dlerror()); return 1; }
-    int (*entry)(void *) = (int (*)(void *))dlsym(h, "ModuleEntry");
-    int (*leave)(void) = (int (*)(void))dlsym(h, "ModuleExit");
+#ifdef __APPLE__   /* macOS bundles export bundleEntry/bundleExit; the argument would be the CFBundleRef */
+    const char *entry_name = "bundleEntry", *leave_name = "bundleExit";
+#else
+    const char *entry_name = "ModuleEntry", *leave_name = "ModuleExit";
+#endif
+    int (*entry)(void *) = (int (*)(void *))dlsym(h, entry_name);
+    int (*leave)(void) = (int (*)(void))dlsym(h, leave_name);
 #endif
     void *(*get_factory)(void) = (void *(*)(void))dlsym(h, "GetPluginFactory");
-    if (!entry || !leave || !get_factory) { printf("FAIL: missing entry/exit/GetPluginFactory\n"); return 1; }
-    CHECK(entry(h), "ModuleEntry");
+    if (!entry || !leave || !get_factory) { printf("FAIL: missing %s/%s/GetPluginFactory\n", entry_name, leave_name); return 1; }
+    CHECK(entry(h), "%s", entry_name);
     g_factory = get_factory();
     const FactoryVtbl *f = VT(FactoryVtbl, g_factory);
     void *f2 = NULL;
@@ -576,7 +585,7 @@ int main(int argc, char **argv) {
     if (probe) { VT(PlugViewVtbl, probe)->release(probe); test_window(&pl, argv[1]); }
 #endif
     plug_free(&pl);
-    CHECK(leave(), "ModuleExit");
+    CHECK(leave(), "%s", leave_name);
     (void)h;   /* not dlclose()d: LeakSanitizer can then name the plugin's frames */
     printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
