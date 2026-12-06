@@ -4,9 +4,10 @@
 #   tools/build_vst3.sh path/to/vst.json [--install]
 # Output: <vst.json folder>/build/vst3/<name>.vst3 (wrapper/vst3_wrap.c around the port's engine); --install copies it to
 # ~/.vst3. Local use only: MPC OS loads VST2, so build_port.sh stays the device build. Uses the host gcc/g++ (no Docker); clang on
-# macOS, where the binary is a Mach-O bundle at <name>.vst3/Contents/MacOS/<name>, exporting bundleEntry/bundleExit (no editor
-# yet, and no --install). Bash 3.2 (macOS's /bin/bash): no mapfile, associative arrays or readlink -f.
-# VST3_SAN=1 (tools/test_vst3.sh) builds with ASan/UBSan into build/vst3-san instead, unstripped.
+# macOS, where the binary is a Mach-O bundle at <name>.vst3/Contents/MacOS/<name>, exporting bundleEntry/bundleExit, with
+# Contents/Info.plist and PkgInfo, stripped with strip -x and signed ad hoc (codesign --sign -; no editor yet, and no
+# --install). Bash 3.2 (macOS's /bin/bash): no mapfile, associative arrays or readlink -f.
+# VST3_SAN=1 (tools/test_vst3.sh) builds with ASan/UBSan into build/vst3-san instead, unstripped (still signed on macOS).
 # Every source is compiled with -DMPC_DESKTOP=1, so a port can leave out what only makes sense on a device (drawing on MPC's
 # screen, say). A MODULE_SUBDIR port gets that folder, empty, next to the .so in the bundle (where the engine looks for its data:
 # DrumGizmo's kits); --install keeps the files already in the installed bundle's folder.
@@ -35,7 +36,7 @@ if [ "${VST3_TARGET:-}" = windows ]; then
   CC=$T-gcc; CXX=$T-g++; STRIP=$T-strip; PIC=""; ARCH=x86_64-win
 elif [ "$(uname -s)" = Darwin ]; then
   [ "${2:-}" != --install ] || { echo "--install is not supported on macOS yet" >&2; exit 1; }
-  CC=clang; CXX=clang++; ARCH=MacOS
+  CC=clang; CXX=clang++; STRIP="strip -x"; ARCH=MacOS   # -x: local symbols only, the exports stay
 else
   case "$(uname -m)" in
     x86_64) ARCH=x86_64-linux ;;
@@ -100,13 +101,29 @@ else
   SO="$BUNDLE/Contents/$ARCH/$NAME.so"
   $CXX -shared -fPIC $LDSAN $OBJS $LIBS $EDITOR_LIBS -lpthread -Wl,--no-undefined -o "$SO"
 fi
-[ -n "${VST3_SAN:-}" ] || [ "$ARCH" = MacOS ] || $STRIP "$SO"
+[ -n "${VST3_SAN:-}" ] || $STRIP "$SO"
 SUBDIR="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("defines", {}).get("MODULE_SUBDIR", "").strip("\""))' "$CFG")"
 [ -z "$SUBDIR" ] || mkdir -p "$BUNDLE/Contents/$ARCH/$SUBDIR"
 if [ -n "$EDITOR_CF" ]; then   # the skin, flattened for the editor, and its fonts (SIL OFL: the licence goes with them)
   RES="$BUNDLE/Contents/Resources/skin"
   python3 "$HERE/tools/desktop_skin.py" "$SKIN" "$RES"
   cp "$MV"/tools/html_art/fonts/TitilliumWeb-{Regular,SemiBold,Bold}.ttf "$MV/tools/html_art/fonts/OFL.txt" "$RES/"
+fi
+if [ "$ARCH" = MacOS ]; then   # bundle metadata, then the signature over everything above (last: any later change breaks it)
+  python3 - "$CFG" "$BUNDLE/Contents/Info.plist" <<'PY'
+import json, plistlib, re, sys
+cfg = json.load(open(sys.argv[1]))
+v = int(cfg.get("version", 0))   # 1203 -> 1.2.0.3, as vst3_wrap.c's version_string
+d = [v // 1000 % 10, v // 100 % 10, v // 10 % 10, v % 10]
+ident = lambda s: re.sub(r"[^A-Za-z0-9-]", "", s) or "x"
+plistlib.dump({"CFBundleDevelopmentRegion": "English", "CFBundleExecutable": cfg["name"],
+               "CFBundleIdentifier": "com.%s.vst3.%s" % (ident(cfg["vendor"]).lower(), ident(cfg["name"])),
+               "CFBundleInfoDictionaryVersion": "6.0", "CFBundleName": cfg["name"], "CFBundlePackageType": "BNDL",
+               "CFBundleSignature": "????", "CFBundleShortVersionString": "%d.%d.%d" % tuple(d[:3]),
+               "CFBundleVersion": "%d.%d.%d.%d" % tuple(d)}, open(sys.argv[2], "wb"))
+PY
+  printf 'BNDL????' > "$BUNDLE/Contents/PkgInfo"
+  codesign --force --sign - "$BUNDLE"
 fi
 if [ "$ARCH" = x86_64-win ]; then
   echo "exported: $(x86_64-w64-mingw32-objdump -p "$SO" | awk '/Ordinal\/Name Pointer/{f=1;next} f&&NF==0{f=0} f{print $NF}' | tr '\n' ' ')"
