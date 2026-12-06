@@ -1131,6 +1131,10 @@ VST3_EXPORT void *GetPluginFactory(void) {
 /* Windows hosts call InitDll/ExitDll where Linux ones call ModuleEntry/ModuleExit. */
 VST3_EXPORT int InitDll(void) { init_tables(); return 1; }
 VST3_EXPORT int ExitDll(void) { return 1; }
+#elif defined(__APPLE__)
+/* macOS hosts call bundleEntry/bundleExit; the argument is the CFBundleRef, unused here. */
+VST3_EXPORT int bundleEntry(void *bundle) { (void)bundle; init_tables(); return 1; }
+VST3_EXPORT int bundleExit(void) { return 1; }
 #else
 VST3_EXPORT int ModuleEntry(void *handle) { (void)handle; init_tables(); return 1; }
 VST3_EXPORT int ModuleExit(void) { return 1; }
