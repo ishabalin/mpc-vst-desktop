@@ -1,7 +1,9 @@
 /* vst3_editor_mac.m — the editor's Cocoa window layer: a child NSView in the host's NSView that shows the editor's back
  * buffer. Compiled on its own by tools/build_vst3.sh (clang -fobjc-arc, -DMPC_VIEW_CLASS=...), linked with Cocoa; it talks to
  * vst3_editor.c through vst3_editor_mac.h only. Hosts call attached()/removed()/onSize() on the main thread, and drawing
- * happens there too.
+ * happens there too, as do the editor's ticks: a 33 ms NSTimer on the main run loop, in the common modes so it keeps going
+ * while the host tracks a menu or a drag. A tick redraws the page into the back buffer when its values changed and marks the
+ * view for display.
  *
  * The class name is global in the process: two plugins built from this wrapper, each with an MpcSkinView, would share one
  * class, picked by the runtime. build_vst3.sh names it per port and version (MpcSkinView_<uid hex>_<version>). */
@@ -15,6 +17,7 @@
 @interface MPC_VIEW_CLASS : NSView {
 @public
     struct mpc_view *ed;   /* not owned: the editor's view outlives this one (mac_detach() comes from its removed()) */
+    NSTimer *timer;        /* the ticks, from mac_attach() to mac_detach() */
 }
 @end
 
@@ -60,11 +63,22 @@ struct win *mac_attach(struct mpc_view *v, void *parent, int width, int height) 
     MPC_VIEW_CLASS *view = [[MPC_VIEW_CLASS alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     view->ed = v;
     [p addSubview:view];
+    /* The run loop and the view hold the timer, and the timer its block; the block holds the view weakly, so there is no
+     * cycle (view, timer, block, view). mac_detach() invalidates it; a fire that finds no editor stops it too. */
+    __weak MPC_VIEW_CLASS *weak = view;
+    view->timer = [NSTimer timerWithTimeInterval:0.033 repeats:YES block:^(NSTimer *t) {
+        MPC_VIEW_CLASS *s = weak;
+        if (s && s->ed) mpc_ed_tick(s->ed);
+        else [t invalidate];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:view->timer forMode:NSRunLoopCommonModes];
     return (__bridge_retained struct win *)view;   /* the editor holds it until mac_detach() */
 }
 
 void mac_detach(struct win *x) {
     MPC_VIEW_CLASS *view = (__bridge_transfer MPC_VIEW_CLASS *)x;   /* released at the end of this scope */
+    [view->timer invalidate];   /* no tick after this: the editor frees the back buffer next */
+    view->timer = nil;
     view->ed = NULL;
     [view removeFromSuperview];
 }

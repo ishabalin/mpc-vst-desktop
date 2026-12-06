@@ -97,8 +97,8 @@ repository.
 `wrapper/vst3_editor.c` draws the port's built skin in the plugin window: the same skin the device shows. It reads values
 and text from the engine, as the device does. It is built in when the port's skin has been built and cairo, FreeType and
 X11 are installed (`pkg-config cairo freetype2 x11`). On macOS cairo and FreeType are enough (Homebrew), with Cocoa for the
-window. The macOS window layer is in progress (2026-12-05): it accepts `NSView` and shows the page drawn when it is attached,
-at 1x, but has no redraw timer or mouse input yet; `--shots` draws as on Linux.
+window. The macOS window layer is in progress (2026-12-06): it accepts `NSView`, shows the page at 1x and follows value
+changes (a 33 ms `NSTimer` on the main run loop, in the common modes), but has no mouse input yet; `--shots` draws as on Linux.
 
 - **Skin.** `tools/desktop_skin.py` flattens `TUI.json` into `Contents/Resources/skin/desktop.skin`: one line per image,
   filmstrip, button, label and touch area, in drawing order. It copies the images next to it, and the build adds the
@@ -153,9 +153,11 @@ at 1x, but has no redraw timer or mouse input yet; `--shots` draws as on Linux.
   - `removed()` must unregister from the run loop and destroy the window
 - on macOS, the editor in an offscreen `NSWindow` (never ordered in; the test is built as Objective-C with `HOST_COCOA`),
   20 times over: `attached()` to the window's content view must add one child view of the editor's size, which must draw
-  the page (checked in the first round). After a few run-loop turns, the test clicks a page tab and then a list option,
-  and `removed()` must take the child view away. Click results are printed but not checked yet (2026-12-06: the Cocoa
-  layer has no mouse input)
+  the page (checked in the first round). The first round also changes the parameter of the first page's first value
+  readout through `process()`, as automation does: within 500 ms of run-loop turns the view's pixels must change (the
+  timer's ticks), and once the value is set back they must match the first ones again. Each round then clicks a page tab
+  and a list option, and `removed()` must take the child view away. Click results are printed but not checked yet
+  (2026-12-06: the Cocoa layer has no mouse input)
 
 `--shots <dir>` also writes every page as the editor draws it to `<dir>/page<N>.png`, after the audio and MIDI tests so
 readouts show something. The folder is created if missing, and no page drawn is a failure. Use it to look over a skin

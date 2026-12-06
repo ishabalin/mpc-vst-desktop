@@ -416,10 +416,11 @@ static tresult fh_end(void *s, uint32_t id) { ((fake_handler_t *)s)->ends += ((f
 static tresult fh_restart(void *s, int32_t f) { (void)s; (void)f; return kResultOk; }
 static const IComponentHandlerVtbl fh_vtbl = { fh_q, fh_ref, fh_ref, fh_begin, fh_perform, fh_end, fh_restart };
 
-/* the radio button to click, from the bundle's desktop.skin (next to the binary: ../Resources/skin); p < 0 if none */
-typedef struct { int tabs, tab, x, y, p; double want; } target_t;
+/* From the bundle's desktop.skin (next to the binary: ../Resources/skin): the radio button to click (p < 0 if none), and
+ * the parameter of the first value readout on the first page that is always shown (vp < 0 if none) */
+typedef struct { int tabs, tab, x, y, p; double want; int vp; } target_t;
 static target_t find_radio(plug_t *pl, const char *so_path) {
-    target_t t = { 0, 0, 0, 0, -1, 0 };
+    target_t t = { 0, 0, 0, 0, -1, 0, -1 };
     char path[1024], line[4096];
     snprintf(path, sizeof path, "%s", so_path);
     char *slash = strrchr(path, '/');
@@ -428,8 +429,10 @@ static target_t find_radio(plug_t *pl, const char *so_path) {
     FILE *sk = fopen(path, "r");
     while (sk && fgets(line, sizeof line, sk)) {
         if (!strncmp(line, "tab\t", 4)) t.tabs++;
-        if (t.p >= 0 || strncmp(line, "hit\t", 4) || !strstr(line, "mode=radio") || strstr(line, "\tif=")) continue;
         int x, y, w, h, p, id, n;
+        if (t.vp < 0 && t.tabs == 1 && !strstr(line, "\tif=")
+            && sscanf(line, "label\tx=%d\ty=%d\tw=%d\th=%d\tparam=%d\tkind=value", &x, &y, &w, &h, &p) == 5) t.vp = p;
+        if (t.p >= 0 || strncmp(line, "hit\t", 4) || !strstr(line, "mode=radio") || strstr(line, "\tif=")) continue;
         if (sscanf(line, "hit\tx=%d\ty=%d\tw=%d\th=%d\tparam=%d\tmode=radio\tid=%d\tn=%d", &x, &y, &w, &h, &p, &id, &n) != 7 || n < 2) continue;
         double v = (double)id / (n - 1);
         if (fabs(pl->e->getParamNormalized(pl->ctrl, (uint32_t)p) - v) < 1e-6) continue;
@@ -534,6 +537,29 @@ static void click(NSWindow *w, double x, double y) {   /* in skin pixels from th
                                          context:nil eventNumber:0 clickCount:1 pressure:k ? 0 : 1]];
 }
 
+static NSBitmapImageRep *grab(NSView *v) {   /* what the view shows now */
+    NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+    [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+    return rep;
+}
+static long differ(NSBitmapImageRep *a, NSBitmapImageRep *b) {   /* pixels that differ; -1 if the images can't be compared */
+    if (a.pixelsWide != b.pixelsWide || a.pixelsHigh != b.pixelsHigh || a.bytesPerRow != b.bytesPerRow || a.bitsPerPixel != 32)
+        return -1;
+    long n = 0;
+    for (NSInteger y = 0; y < a.pixelsHigh; y++) {
+        const uint32_t *pa = (const uint32_t *)(a.bitmapData + y * a.bytesPerRow), *pb = (const uint32_t *)(b.bitmapData + y * b.bytesPerRow);
+        for (NSInteger x = 0; x < a.pixelsWide; x++) n += pa[x] != pb[x];
+    }
+    return n;
+}
+static void set_via_process(plug_t *pl, int p, double v) {   /* as DAW automation does: a change in the next block */
+    changes_t pc;
+    changes_init(&pc);
+    changes_set(&pc, (uint32_t)p, v);
+    float buf[4][128] = {{0}};
+    run(pl, buf[0], buf[1], buf[2], buf[3], 128, &pc, NULL, NULL);
+}
+
 static void test_cocoa(plug_t *pl, const char *so_path) {
     @autoreleasepool {
     [NSApplication sharedApplication];
@@ -549,7 +575,7 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
     target_t t = find_radio(pl, so_path);
     fake_handler_t fh = { &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
     pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
-    int rounds = 0;
+    int rounds = 0, follow_ms = -1;
     double lit = -1;
     for (; rounds < 20; rounds++) @autoreleasepool {
         void *view = pl->e->createView(pl->ctrl, "editor");
@@ -566,8 +592,7 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
               "editor (Cocoa): %lu child views (want 1, %dx%d)", (unsigned long)content.subviews.count, r.right, r.bottom);
         turns(5);
         if (!rounds && child) {   /* drawRect: fills black and then draws the page; a page that is all black was not drawn */
-            NSBitmapImageRep *rep = [child bitmapImageRepForCachingDisplayInRect:child.bounds];
-            [child cacheDisplayInRect:child.bounds toBitmapImageRep:rep];
+            NSBitmapImageRep *rep = grab(child);
             long on = 0, all = 0;
             for (NSInteger y = 0; y < rep.pixelsHigh; y += 8)
                 for (NSInteger x = 0; x < rep.pixelsWide; x += 8) {
@@ -579,6 +604,22 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
             lit = all ? 100.0 * on / all : 0;
             CHECK(lit > 1, "editor (Cocoa): the view drew no page (%.1f %% of %ldx%ld pixels not black)", lit,
                   (long)rep.pixelsWide, (long)rep.pixelsHigh);
+            /* The ticks: a value on the page, changed through process(), must show up within a few of them (33 ms each)
+             * with nothing else happening; then it is set back. */
+            if (t.vp >= 0 && setup(pl, 44100)) {
+                double was = pl->e->getParamNormalized(pl->ctrl, (uint32_t)t.vp);
+                set_via_process(pl, t.vp, was < 0.5 ? 1 : 0);
+                long d = 0;
+                for (follow_ms = 0; follow_ms < 500 && !d; follow_ms += 10) { turns(1); d = differ(rep, grab(child)); }
+                CHECK(d > 0, "editor (Cocoa): parameter %d changed through process() but the view still shows the old "
+                      "value after %d ms (%ld pixels differ)", t.vp, follow_ms, d);
+                if (d <= 0) follow_ms = -2;
+                set_via_process(pl, t.vp, was);
+                turns(10);
+                CHECK(differ(rep, grab(child)) == 0, "editor (Cocoa): parameter %d set back, but the view did not "
+                      "return to the first page's pixels", t.vp);
+                teardown(pl);
+            } else CHECK(t.vp < 0, "editor (Cocoa): setup");
         }
         if (t.p >= 0) {
             click(win, (t.tab + 0.5) * r.right / t.tabs, 22);
@@ -592,6 +633,9 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
     pl->e->setComponentHandler(pl->ctrl, NULL);
     [win close];
     printf("editor (Cocoa): %d rounds of attached/removed, page drawn (%.0f %% not black)", rounds, lit);
+    if (follow_ms >= 0) printf(", parameter %d changed through process() shown within %d ms", t.vp, follow_ms);
+    else if (follow_ms == -2) printf(", parameter %d changed through process() not shown", t.vp);
+    else printf(", no value readout on page 1");
     if (t.p >= 0) printf(", clicks on page %d gave %d begin / %d perform / %d end\n", t.tab + 1, fh.begins, fh.edits, fh.ends);
     else printf(", no radio button to click\n");
     }

@@ -8,7 +8,8 @@
  *
  * Threads: X11 events and the redraw timer come through the host's IRunLoop (the VST3 rule on Linux), on the host's UI
  * thread, so edits go to the host with performEdit like any controller's. Without an IRunLoop a thread of our own runs both,
- * and edits go through a queue process() drains instead (performEdit is for the UI thread only). Text a readout shows and
+ * and edits go through a queue process() drains instead (performEdit is for the UI thread only). On macOS input and an
+ * NSTimer's ticks come on the main thread, which is the host's UI thread, so edits use performEdit. Text a readout shows and
  * values are read straight from the engine (under its lock) at most 30 times a second, and only a page whose values
  * changed is redrawn.
  *

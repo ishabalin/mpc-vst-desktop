@@ -11,8 +11,9 @@ struct win;        /* the layer's: a retained NSView */
 
 /* the layer (vst3_editor_mac.m); all on the main thread */
 int mac_platform(const char *type);   /* 1 for "NSView" */
-struct win *mac_attach(struct mpc_view *v, void *parent, int width, int height);   /* a child view of parent; NULL if none */
-void mac_detach(struct win *x);       /* remove it from its parent and release it */
+/* a child view of parent, ticking the editor (mpc_ed_tick) every 33 ms; NULL if none */
+struct win *mac_attach(struct mpc_view *v, void *parent, int width, int height);
+void mac_detach(struct win *x);       /* stop the ticks, remove the view from its parent and release it */
 void mac_resize(struct win *x, int width, int height);
 void mac_invalidate(struct win *x);   /* the back buffer holds a new page: draw it at the next display */
 
