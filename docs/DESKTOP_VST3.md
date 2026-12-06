@@ -151,6 +151,11 @@ at 1x, but has no redraw timer or mouse input yet; `--shots` draws as on Linux.
   - the test clicks a page tab, then a list option on that page
   - the click must reach the host as one `beginEdit`/`performEdit`/`endEdit`, and the value must move once `process()` runs
   - `removed()` must unregister from the run loop and destroy the window
+- on macOS, the editor in an offscreen `NSWindow` (never ordered in; the test is built as Objective-C with `HOST_COCOA`),
+  20 times over: `attached()` to the window's content view must add one child view of the editor's size, which must draw
+  the page (checked in the first round). After a few run-loop turns, the test clicks a page tab and then a list option,
+  and `removed()` must take the child view away. Click results are printed but not checked yet (2026-12-06: the Cocoa
+  layer has no mouse input)
 
 `--shots <dir>` also writes every page as the editor draws it to `<dir>/page<N>.png`, after the audio and MIDI tests so
 readouts show something. The folder is created if missing, and no page drawn is a failure. Use it to look over a skin

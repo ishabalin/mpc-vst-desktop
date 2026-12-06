@@ -11,8 +11,9 @@
  * exactly getLatencySamples(); with --passthrough, an effect that passes audio unchanged must do so at that same delay, which
  * checks the resampling and the reported latency); whether an instrument sounds on a note (reported, not failed: a
  * MIDI tool makes no sound); a list parameter set through process()
- * survives getState/setState into a second instance; the editor, when built in: createView, X11 embedding (on macOS, for
- * now: every platform type refused), size and its aspect-keeping constraint (the window itself is not opened). --shots <dir>
+ * survives getState/setState into a second instance; the editor, when built in: createView, the platform type (X11EmbedWindowID
+ * on Linux, NSView on macOS), size and its aspect-keeping constraint; with HOST_X11 (Linux) it is opened in a hidden X11
+ * window, with HOST_COCOA (macOS, built as Objective-C) in an offscreen NSWindow, 20 times. --shots <dir>
  * renders every skin page as the editor would draw it now (after the audio and MIDI tests, so readouts show something) to
  * <dir>/page<N>.png. Exit status 0 = all passed. */
 #include "vst3_abi.h"
@@ -375,13 +376,9 @@ static void test_state(plug_t *a) {
     free(s1.buf); free(s2.buf);
 }
 
-#ifdef HOST_X11
-/* The editor in a real X11 window, as a DAW embeds it, but hidden: the parent is never mapped, so nothing shows on the
- * desktop. A fake IPlugFrame offers an IRunLoop like Reaper's; the test pumps it, clicks the page tab and then the first
- * always-shown radio button whose option isn't already picked, and checks the parameter moves once process() runs. */
-#include <X11/Xlib.h>
-#include <poll.h>
-#include <time.h>
+#if defined(HOST_X11) || defined(HOST_COCOA)
+/* ---- the editor in a real window: a fake IPlugFrame (with an IRunLoop, as Reaper offers on Linux), a fake
+ * IComponentHandler, and the place to click: the first always-shown radio button whose option isn't already picked ---- */
 typedef struct {
     const PlugFrameVtbl *frame;
     const RunLoopVtbl *loop;
@@ -419,6 +416,37 @@ static tresult fh_end(void *s, uint32_t id) { ((fake_handler_t *)s)->ends += ((f
 static tresult fh_restart(void *s, int32_t f) { (void)s; (void)f; return kResultOk; }
 static const IComponentHandlerVtbl fh_vtbl = { fh_q, fh_ref, fh_ref, fh_begin, fh_perform, fh_end, fh_restart };
 
+/* the radio button to click, from the bundle's desktop.skin (next to the binary: ../Resources/skin); p < 0 if none */
+typedef struct { int tabs, tab, x, y, p; double want; } target_t;
+static target_t find_radio(plug_t *pl, const char *so_path) {
+    target_t t = { 0, 0, 0, 0, -1, 0 };
+    char path[1024], line[4096];
+    snprintf(path, sizeof path, "%s", so_path);
+    char *slash = strrchr(path, '/');
+    if (slash) *slash = 0;
+    strncat(path, "/../Resources/skin/desktop.skin", sizeof path - strlen(path) - 1);
+    FILE *sk = fopen(path, "r");
+    while (sk && fgets(line, sizeof line, sk)) {
+        if (!strncmp(line, "tab\t", 4)) t.tabs++;
+        if (t.p >= 0 || strncmp(line, "hit\t", 4) || !strstr(line, "mode=radio") || strstr(line, "\tif=")) continue;
+        int x, y, w, h, p, id, n;
+        if (sscanf(line, "hit\tx=%d\ty=%d\tw=%d\th=%d\tparam=%d\tmode=radio\tid=%d\tn=%d", &x, &y, &w, &h, &p, &id, &n) != 7 || n < 2) continue;
+        double v = (double)id / (n - 1);
+        if (fabs(pl->e->getParamNormalized(pl->ctrl, (uint32_t)p) - v) < 1e-6) continue;
+        t.x = x + w / 2; t.y = y + h / 2; t.p = p; t.want = v; t.tab = t.tabs - 1;
+    }
+    if (sk) fclose(sk);
+    return t;
+}
+#endif
+
+#ifdef HOST_X11
+/* The editor in a real X11 window, as a DAW embeds it, but hidden: the parent is never mapped, so nothing shows on the
+ * desktop. The fake frame's IRunLoop is pumped here; the test clicks the page tab and then the radio button, and checks the
+ * parameter moves once process() runs. */
+#include <X11/Xlib.h>
+#include <poll.h>
+#include <time.h>
 static void pump(fake_frame_t *f, int ms) {
     for (int t = 0; t < ms; t += 10) {
         struct pollfd pf = { f->fd, POLLIN, 0 };
@@ -431,25 +459,9 @@ static void pump(fake_frame_t *f, int ms) {
 static void test_window(plug_t *pl, const char *so_path) {
     Display *dpy = getenv("DISPLAY") ? XOpenDisplay(NULL) : NULL;
     if (!dpy) { printf("editor window: not tried (no X display)\n"); return; }
-    /* the radio buttons, from the bundle's desktop.skin */
-    char path[1024], line[4096];
-    snprintf(path, sizeof path, "%s", so_path);
-    char *slash = strrchr(path, '/');
-    if (slash) *slash = 0;
-    strncat(path, "/../Resources/skin/desktop.skin", sizeof path - strlen(path) - 1);
-    FILE *sk = fopen(path, "r");
-    int tabs = 0, hx = 0, hy = 0, hp = -1, htab = 0;
-    double want = 0;
-    while (sk && fgets(line, sizeof line, sk)) {
-        if (!strncmp(line, "tab\t", 4)) tabs++;
-        if (hp >= 0 || strncmp(line, "hit\t", 4) || !strstr(line, "mode=radio") || strstr(line, "\tif=")) continue;
-        int x, y, w, h, p, id, n;
-        if (sscanf(line, "hit\tx=%d\ty=%d\tw=%d\th=%d\tparam=%d\tmode=radio\tid=%d\tn=%d", &x, &y, &w, &h, &p, &id, &n) != 7 || n < 2) continue;
-        double v = (double)id / (n - 1);
-        if (fabs(pl->e->getParamNormalized(pl->ctrl, (uint32_t)p) - v) < 1e-6) continue;
-        hx = x + w / 2; hy = y + h / 2; hp = p; want = v; htab = tabs - 1;
-    }
-    if (sk) fclose(sk);
+    target_t t = find_radio(pl, so_path);
+    int tabs = t.tabs, hx = t.x, hy = t.y, hp = t.p, htab = t.tab;
+    double want = t.want;
     Window parent = XCreateSimpleWindow(dpy, DefaultRootWindow(dpy), 0, 0, 1280, 700, 0, 0, 0);   /* never mapped */
     XFlush(dpy);
     fake_frame_t f = { &fr_vtbl, &rl_vtbl, NULL, NULL, -1, 1 };
@@ -502,6 +514,87 @@ static void test_window(plug_t *pl, const char *so_path) {
     if (kids) XFree(kids);
     XDestroyWindow(dpy, parent);
     XCloseDisplay(dpy);
+}
+#endif
+
+#ifdef HOST_COCOA
+/* The editor in a Cocoa window, as a DAW embeds it, but offscreen: the window is never ordered in, so nothing shows (and
+ * the app has no Dock icon). 20 rounds of: a new view, attached() to the window's content view, a few run-loop turns, a
+ * click on the page tab and then on the radio button (sent to the window as AppKit's event loop would), removed(), released.
+ * The first round also checks the view draws the page. Built as Objective-C (ARC) by tools/test_vst3.sh on macOS. */
+#import <Cocoa/Cocoa.h>
+static void turns(int n) {   /* run the main run loop for n × 10 ms */
+    for (int i = 0; i < n; i++) @autoreleasepool { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]; }
+}
+static void click(NSWindow *w, double x, double y) {   /* in skin pixels from the window's top left */
+    NSPoint at = NSMakePoint(x, w.contentView.bounds.size.height - y);
+    for (int k = 0; k < 2; k++)
+        [w sendEvent:[NSEvent mouseEventWithType:k ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:at modifierFlags:0
+                                       timestamp:[NSProcessInfo processInfo].systemUptime windowNumber:w.windowNumber
+                                         context:nil eventNumber:0 clickCount:1 pressure:k ? 0 : 1]];
+}
+
+static void test_cocoa(plug_t *pl, const char *so_path) {
+    @autoreleasepool {
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    void *probe = pl->e->createView(pl->ctrl, "editor");
+    ViewRect r = {0, 0, 0, 0};
+    VT(PlugViewVtbl, probe)->getSize(probe, &r);
+    VT(PlugViewVtbl, probe)->release(probe);
+    NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, r.right, r.bottom) styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered defer:NO];
+    win.releasedWhenClosed = NO;
+    NSView *content = win.contentView;
+    target_t t = find_radio(pl, so_path);
+    fake_handler_t fh = { &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+    pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
+    int rounds = 0;
+    double lit = -1;
+    for (; rounds < 20; rounds++) @autoreleasepool {
+        void *view = pl->e->createView(pl->ctrl, "editor");
+        const PlugViewVtbl *v = VT(PlugViewVtbl, view);
+        fake_frame_t f = { &fr_vtbl, &rl_vtbl, NULL, NULL, -1, 1 };
+        CHECK(v->setFrame(view, &f.frame) == kResultOk, "editor (Cocoa): setFrame");
+        if (v->attached(view, (__bridge void *)content, "NSView") != kResultOk) {
+            CHECK(0, "editor (Cocoa): attached failed in round %d", rounds + 1);
+            v->release(view);
+            break;
+        }
+        NSView *child = content.subviews.count == 1 ? content.subviews[0] : nil;
+        CHECK(child && NSEqualSizes(child.frame.size, NSMakeSize(r.right, r.bottom)),
+              "editor (Cocoa): %lu child views (want 1, %dx%d)", (unsigned long)content.subviews.count, r.right, r.bottom);
+        turns(5);
+        if (!rounds && child) {   /* drawRect: fills black and then draws the page; a page that is all black was not drawn */
+            NSBitmapImageRep *rep = [child bitmapImageRepForCachingDisplayInRect:child.bounds];
+            [child cacheDisplayInRect:child.bounds toBitmapImageRep:rep];
+            long on = 0, all = 0;
+            for (NSInteger y = 0; y < rep.pixelsHigh; y += 8)
+                for (NSInteger x = 0; x < rep.pixelsWide; x += 8) {
+                    NSUInteger px[4] = {0};
+                    [rep getPixel:px atX:x y:y];
+                    all++;
+                    on += px[0] || px[1] || px[2];
+                }
+            lit = all ? 100.0 * on / all : 0;
+            CHECK(lit > 1, "editor (Cocoa): the view drew no page (%.1f %% of %ldx%ld pixels not black)", lit,
+                  (long)rep.pixelsWide, (long)rep.pixelsHigh);
+        }
+        if (t.p >= 0) {
+            click(win, (t.tab + 0.5) * r.right / t.tabs, 22);
+            click(win, t.x, t.y + 44);
+        }
+        turns(2);
+        CHECK(v->removed(view) == kResultOk, "editor (Cocoa): removed");
+        CHECK(content.subviews.count == 0, "editor (Cocoa): its view outlived removed() in round %d", rounds + 1);
+        CHECK(v->release(view) == 0, "editor (Cocoa): view still referenced after release in round %d", rounds + 1);
+    }
+    pl->e->setComponentHandler(pl->ctrl, NULL);
+    [win close];
+    printf("editor (Cocoa): %d rounds of attached/removed, page drawn (%.0f %% not black)", rounds, lit);
+    if (t.p >= 0) printf(", clicks on page %d gave %d begin / %d perform / %d end\n", t.tab + 1, fh.begins, fh.edits, fh.ends);
+    else printf(", no radio button to click\n");
+    }
 }
 #endif
 
@@ -591,6 +684,10 @@ int main(int argc, char **argv) {
 #ifdef HOST_X11
     void *probe = pl.e->createView(pl.ctrl, "editor");   /* is there an editor? */
     if (probe) { VT(PlugViewVtbl, probe)->release(probe); test_window(&pl, argv[1]); }
+#endif
+#ifdef HOST_COCOA
+    void *probe = pl.e->createView(pl.ctrl, "editor");   /* is there an editor? */
+    if (probe) { VT(PlugViewVtbl, probe)->release(probe); test_cocoa(&pl, argv[1]); }
 #endif
     plug_free(&pl);
     CHECK(leave(), "%s", leave_name);
