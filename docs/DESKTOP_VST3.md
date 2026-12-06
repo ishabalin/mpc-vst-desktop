@@ -97,7 +97,9 @@ repository.
 `wrapper/vst3_editor.c` draws the port's built skin in the plugin window: the same skin the device shows. It reads values
 and text from the engine, as the device does. It is built in when the port's skin has been built and cairo, FreeType and
 X11 are installed (`pkg-config cairo freetype2 x11`). On macOS cairo and FreeType are enough (Homebrew), with Cocoa for the
-window. The macOS window layer is in progress (2026-12-06): it accepts `NSView`, shows the page at 1x, follows value
+window. The macOS window layer is in progress (2026-12-06): it accepts `NSView`, draws the page at the screen's backing
+scale (sizes and mouse points stay in points; on Retina the page is drawn at 2 × 2 pixels per point, so text is sharp, and
+again when the window moves to a screen with another scale), follows value
 changes (a 33 ms `NSTimer` on the main run loop, in the common modes) and takes clicks and drags (edits go to the host with
 `performEdit`, on the main thread) and the wheel; `--shots` draws as on Linux.
 
@@ -156,7 +158,9 @@ changes (a 33 ms `NSTimer` on the main run loop, in the common modes) and takes 
   - `removed()` must unregister from the run loop and destroy the window
 - on macOS, the editor in an `NSWindow` out of sight (fully transparent, behind every other window, letting the real mouse
   through; the test is built as Objective-C with `HOST_COCOA`), 20 times over: `attached()` to the window's content view
-  must add one child view of the editor's size, which must draw the page (checked in the first round). The window has to
+  must add one child view of the editor's size, which must draw the page (checked in the first round): its pixels must be
+  page 1 as `mpc_vst3_snapshot()` renders it at the window's backing scale (2 on a Retina Mac: 2560 x 1344 for RMXXXL,
+  identical on 2026-12-06; a page drawn at 1x and scaled up differs in 8 % of them). The window has to
   be ordered in: `[NSWindow sendEvent:]` drops mouse events for a window that isn't on screen. The first round also
   changes the parameter of the first page's first value readout through `process()`, as automation does: within 500 ms of
   run-loop turns the view's pixels must change (the timer's ticks), and once the value is set back they must match the

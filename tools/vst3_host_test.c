@@ -525,18 +525,23 @@ static void test_window(plug_t *pl, const char *so_path) {
 }
 #endif
 
+typedef int (*snap_fn)(void *component, int tab, double scale, const char *png);   /* mpc_vst3_snapshot */
+
 #ifdef HOST_COCOA
 /* The editor in a Cocoa window, as a DAW embeds it, but out of sight: the window is fully transparent, behind every other
  * one, and lets the real mouse through (the app has no Dock icon and never becomes active). It must be ordered in all the
  * same: [NSWindow sendEvent:] drops mouse events for a window that isn't on screen. 20 rounds of: a new view, attached() to
  * the window's content view, a few run-loop turns, a click on the page tab and then on the radio button (sent to the window
  * as AppKit's event loop would), which must reach the host as one edit, removed(), released. The first round also checks
- * the view draws the page and follows a value changed through process(), that a drag on the first page's first knob moves
+ * the view draws the page, at the window's backing scale (its pixels match mpc_vst3_snapshot() at that scale: on a Retina
+ * screen, 2 × 2 pixels per skin pixel, not the 1x page scaled up), follows a value changed through process(), that a drag on the first page's first knob moves
  * it, as do a mouse wheel notch and a trackpad's points adding up to one, and that the click's edit, sent back through
  * process() as a DAW does, sets the parameter. Not covered: acceptsFirstMouse: (this window never becomes key, and AppKit
  * delivers its first click either way); natural scrolling and trackpad momentum (sendEvent: drops momentum events that
  * follow no real gesture). Built as Objective-C (ARC) by tools/test_vst3.sh on macOS. */
 #import <Cocoa/Cocoa.h>
+#include <unistd.h>
+#define SNAP_TOL 2   /* a channel step the view's pixels may be off the snapshot's */
 static void turns(int n) {   /* run the main run loop for n × 10 ms */
     for (int i = 0; i < n; i++) @autoreleasepool { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]; }
 }
@@ -583,6 +588,42 @@ static long differ(NSBitmapImageRep *a, NSBitmapImageRep *b) {   /* pixels that 
     }
     return n;
 }
+/* The image as 8-bit sRGB RGBX, top row first; nil if it can't be drawn. */
+static NSData *rgbx(NSImageRep *rep, NSInteger w, NSInteger h) {
+    NSMutableData *d = [NSMutableData dataWithLength:(NSUInteger)(w * h * 4)];
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef cg = CGBitmapContextCreate(d.mutableBytes, (size_t)w, (size_t)h, 8, (size_t)w * 4, srgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGColorSpaceRelease(srgb);
+    if (!cg) return nil;
+    CGImageRef im = [rep CGImageForProposedRect:NULL context:nil hints:nil];
+    if (im) CGContextDrawImage(cg, CGRectMake(0, 0, w, h), im);
+    CGContextRelease(cg);
+    return im ? d : nil;
+}
+/* The view's pixels against page 1 rendered by mpc_vst3_snapshot() at the window's backing scale: the pixels further apart
+ * than tol in any channel (-1 if the sizes differ or either can't be read), and the largest channel difference. */
+static long against_snapshot(NSBitmapImageRep *view, plug_t *pl, snap_fn snap, double scale, int tol, int *largest, long *w, long *h) {
+    *largest = -1;
+    *w = (long)view.pixelsWide; *h = (long)view.pixelsHigh;
+    NSString *png = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                     [NSString stringWithFormat:@"vst3_host_test_%d.png", (int)getpid()]];
+    if (!snap || !snap(pl->comp, 0, scale, png.fileSystemRepresentation)) return -1;
+    NSBitmapImageRep *page = (NSBitmapImageRep *)[NSBitmapImageRep imageRepWithContentsOfFile:png];
+    [[NSFileManager defaultManager] removeItemAtPath:png error:nil];
+    if (!page || page.pixelsWide != view.pixelsWide || page.pixelsHigh != view.pixelsHigh) return -1;
+    NSData *a = rgbx(view, *w, *h), *b = rgbx(page, *w, *h);
+    if (!a || !b) return -1;
+    const uint8_t *pa = a.bytes, *pb = b.bytes;
+    long n = 0;
+    *largest = 0;
+    for (long i = 0; i < *w * *h; i++) {
+        int m = 0;
+        for (int c = 0; c < 3; c++) { int d = abs(pa[i * 4 + c] - pb[i * 4 + c]); if (d > m) m = d; }
+        if (m > *largest) *largest = m;
+        n += m > tol;
+    }
+    return n;
+}
 static void set_via_process(plug_t *pl, int p, double v) {   /* as DAW automation does: a change in the next block */
     changes_t pc;
     changes_init(&pc);
@@ -591,7 +632,7 @@ static void set_via_process(plug_t *pl, int p, double v) {   /* as DAW automatio
     run(pl, buf[0], buf[1], buf[2], buf[3], 128, &pc, NULL, NULL);
 }
 
-static void test_cocoa(plug_t *pl, const char *so_path) {
+static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
     @autoreleasepool {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
@@ -604,14 +645,16 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
     win.releasedWhenClosed = NO;
     win.alphaValue = 0;
     win.ignoresMouseEvents = YES;   /* the window server's routing only: sendEvent: still delivers */
+    win.colorSpace = [NSColorSpace sRGBColorSpace];   /* as the view's image: its pixels then come back unconverted */
     [win orderBack:nil];
     NSView *content = win.contentView;
     target_t t = find_radio(pl, so_path);
     double radio_was = t.p >= 0 ? pl->e->getParamNormalized(pl->ctrl, (uint32_t)t.p) : 0;   /* restored after the click */
     fake_handler_t fh = { &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
     pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
-    int rounds = 0, follow_ms = -1, clicked = 0, dragged = -1;
-    double lit = -1, drag_from = 0, drag_to = 0, click_set = -1, wheel_line = -1, wheel_px = -1;
+    int rounds = 0, follow_ms = -1, clicked = 0, dragged = -1, snap_largest = -1;
+    long snap_off = -1, snap_w = 0, snap_h = 0;
+    double lit = -1, backing = win.backingScaleFactor, drag_from = 0, drag_to = 0, click_set = -1, wheel_line = -1, wheel_px = -1;
     for (; rounds < 20; rounds++) @autoreleasepool {
         void *view = pl->e->createView(pl->ctrl, "editor");
         const PlugViewVtbl *v = VT(PlugViewVtbl, view);
@@ -639,6 +682,12 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
             lit = all ? 100.0 * on / all : 0;
             CHECK(lit > 1, "editor (Cocoa): the view drew no page (%.1f %% of %ldx%ld pixels not black)", lit,
                   (long)rep.pixelsWide, (long)rep.pixelsHigh);
+            /* Drawn at the backing scale: the view's pixels are the page rendered at that scale, not the 1x page scaled
+             * up (that differs at every edge of text and art). A little room for CoreGraphics' rounding. */
+            snap_off = against_snapshot(rep, pl, (snap_fn)dlsym(so, "mpc_vst3_snapshot"), backing, SNAP_TOL, &snap_largest, &snap_w, &snap_h);
+            CHECK(snap_off >= 0 && snap_off <= snap_w * snap_h / 10000, "editor (Cocoa): at backing scale %g the view's "
+                  "%ldx%ld pixels are not page 1 rendered at that scale (%ld pixels differ by more than %d, largest %d; "
+                  "want at most 0.01 %%)", backing, snap_w, snap_h, snap_off, SNAP_TOL, snap_largest);
             /* The ticks: a value on the page, changed through process(), must show up within a few of them (33 ms each)
              * with nothing else happening; then it is set back. */
             if (t.vp >= 0 && setup(pl, 44100)) {
@@ -720,7 +769,9 @@ static void test_cocoa(plug_t *pl, const char *so_path) {
     }
     pl->e->setComponentHandler(pl->ctrl, NULL);
     [win close];
-    printf("editor (Cocoa): %d rounds of attached/removed, page drawn (%.0f %% not black)", rounds, lit);
+    printf("editor (Cocoa): %d rounds of attached/removed, page drawn (%.0f %% not black) at backing scale %g "
+           "(%ldx%ld, %ld pixels off the snapshot by more than %d, largest %d)", rounds, lit, backing, snap_w, snap_h,
+           snap_off, SNAP_TOL, snap_largest);
     if (follow_ms >= 0) printf(", parameter %d changed through process() shown within %d ms", t.vp, follow_ms);
     else if (follow_ms == -2) printf(", parameter %d changed through process() not shown", t.vp);
     else printf(", no value readout on page 1");
@@ -753,13 +804,13 @@ static void test_editor(plug_t *pl, void *so, const char *shots) {
           "editor: checkSizeConstraint does not keep the shape (%dx%d for %dx%d)", half.right, half.bottom, r.right, r.bottom);
     printf("editor: %dx%d\n", r.right, r.bottom);
     CHECK(v->release(view) == 0, "editor: view still referenced after release");
-    int (*snap)(void *, int, const char *) = (int (*)(void *, int, const char *))dlsym(so, "mpc_vst3_snapshot");
+    snap_fn snap = (snap_fn)dlsym(so, "mpc_vst3_snapshot");
     if (!shots || !snap) return;
     char path[1024];
     int n = 0;
     for (; n < 64; n++) {
         snprintf(path, sizeof path, "%s/page%d.png", shots, n + 1);
-        if (!snap(pl->comp, n, path)) break;
+        if (!snap(pl->comp, n, 1, path)) break;
     }
     CHECK(n > 0, "editor: no page drawn to %s (does the folder exist?)", shots);
     printf("editor: %d pages drawn to %s\n", n, shots);
@@ -823,7 +874,7 @@ int main(int argc, char **argv) {
 #endif
 #ifdef HOST_COCOA
     void *probe = pl.e->createView(pl.ctrl, "editor");   /* is there an editor? */
-    if (probe) { VT(PlugViewVtbl, probe)->release(probe); test_cocoa(&pl, argv[1]); }
+    if (probe) { VT(PlugViewVtbl, probe)->release(probe); test_cocoa(&pl, h, argv[1]); }
 #endif
     plug_free(&pl);
     CHECK(leave(), "%s", leave_name);

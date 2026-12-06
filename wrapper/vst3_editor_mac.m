@@ -5,6 +5,10 @@
  * it keeps going while the host tracks a menu or a drag. A tick redraws the page into the back buffer when its values changed
  * and marks the view for display.
  *
+ * Retina: the host's sizes are in points; the back buffer is drawn at points × the window's backing scale, which the view
+ * reports to the editor when it moves to a window and whenever the backing changes (a window dragged to a screen with
+ * another scale), and drawRect: shows it pixel for pixel. Mouse points go to the editor as they are.
+ *
  * The class name is global in the process: two plugins built from this wrapper, each with an MpcSkinView, would share one
  * class, picked by the runtime. build_vst3.sh names it per port and version (MpcSkinView_<uid hex>_<version>). */
 #import <Cocoa/Cocoa.h>
@@ -25,6 +29,15 @@
 @implementation MPC_VIEW_CLASS
 - (BOOL)isFlipped { return YES; }   /* top-left origin, as the skin's */
 - (BOOL)isOpaque { return YES; }
+
+/* The screen's pixels per point, for the back buffer: the window's, or the main screen's while there is no window. */
+- (void)backingChanged {
+    if (!ed) return;
+    double s = self.window ? self.window.backingScaleFactor : NSScreen.mainScreen ? NSScreen.mainScreen.backingScaleFactor : 1;
+    mpc_ed_backing(ed, s);
+}
+- (void)viewDidMoveToWindow { [super viewDidMoveToWindow]; [self backingChanged]; }
+- (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self backingChanged]; }
 
 /* The left button, in view points (flipped: from the top left). AppKit sends the drags and the up to this view even when the
  * pointer leaves it. The first click in a window that isn't key goes to the skin too, not only to the window (a DAW's plugin
@@ -60,9 +73,10 @@
     mpc_ed_wheel(ed, p.x, p.y, n);
 }
 
-/* The back buffer at 1x: cairo's RGB24 is 32-bit native-endian xRGB, which CoreGraphics reads as little-endian, alpha
- * (skipped) first. The image is a copy, made under the editor's lock; the context is flipped (isFlipped), so the image is
- * drawn upside down within a flip of its own. */
+/* The back buffer, scale pixels per point: cairo's RGB24 is 32-bit native-endian xRGB, which CoreGraphics reads as
+ * little-endian, alpha (skipped) first. The image is a copy, made under the editor's lock, and drawn at its size in points
+ * (pixel for pixel when its scale is the window's; the next tick redraws it when it isn't); the context is flipped
+ * (isFlipped), so the image is drawn upside down within a flip of its own. */
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
@@ -71,17 +85,19 @@
     CGContextFillRect(cg, NSRectToCGRect(b));
     const uint8_t *data;
     int w, h, stride;
-    if (!ed || !mpc_ed_back(ed, &data, &w, &h, &stride)) return;
+    double scale;
+    if (!ed || !mpc_ed_back(ed, &data, &w, &h, &stride, &scale)) return;
     CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef bm = CGBitmapContextCreate((void *)data, (size_t)w, (size_t)h, 8, (size_t)stride, rgb,
                                             (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
     CGImageRef im = bm ? CGBitmapContextCreateImage(bm) : NULL;
     mpc_ed_back_done(ed);
     if (im) {
+        CGFloat pw = w / scale, ph = h / scale;
         CGContextSaveGState(cg);
-        CGContextTranslateCTM(cg, 0, h);
+        CGContextTranslateCTM(cg, 0, ph);
         CGContextScaleCTM(cg, 1, -1);
-        CGContextDrawImage(cg, CGRectMake(0, 0, w, h), im);
+        CGContextDrawImage(cg, CGRectMake(0, 0, pw, ph), im);
         CGContextRestoreGState(cg);
         CGImageRelease(im);
     }

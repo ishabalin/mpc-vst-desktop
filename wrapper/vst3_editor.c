@@ -338,9 +338,10 @@ typedef struct mpc_view {
     struct win *win;       /* the window layer's own state; NULL while not attached */
     int host_thread;       /* input and ticks come on the host's UI thread, so edits may use performEdit */
     pthread_mutex_t lock;  /* the window and its size: a tick() on the layer's thread against the host's onSize() */
-    int width, height;     /* window pixels */
-    double scale;
-    cairo_surface_t *back; /* the image the page is drawn into, the window's size */
+    int width, height;     /* the view's size in the host's units: pixels on X11, points on macOS */
+    double scale;          /* those units per skin pixel, as the page was last drawn: input divides by it */
+    double backing;        /* back buffer pixels per unit: the Mac's backing scale (2 on Retina); 1 elsewhere */
+    cairo_surface_t *back; /* the image the page is drawn into: the view's size × backing */
     int tab;
     uint64_t last_hash;
     int dirty;
@@ -363,19 +364,21 @@ static void win_events(view_t *v);       /* handle pending input (press, motion,
 static int page_w(view_t *v) { return v->skin->w; }
 static int page_h(view_t *v) { return v->skin->h + TAB_H; }
 
-/* The page is drawn into an image the window's size, then the window layer shows it. */
+/* The page is drawn into an image the view's size times the backing scale (so text is drawn at the screen's own
+ * resolution, not scaled up), then the window layer shows it at the view's size. */
 static void redraw(view_t *v) {
     if (!v->win) return;
-    if (!v->back || cairo_image_surface_get_width(v->back) != v->width || cairo_image_surface_get_height(v->back) != v->height) {
+    int bw = (int)lround(v->width * v->backing), bh = (int)lround(v->height * v->backing);
+    if (!v->back || cairo_image_surface_get_width(v->back) != bw || cairo_image_surface_get_height(v->back) != bh) {
         if (v->back) cairo_surface_destroy(v->back);
-        v->back = cairo_image_surface_create(CAIRO_FORMAT_RGB24, v->width, v->height);
+        v->back = cairo_image_surface_create(CAIRO_FORMAT_RGB24, bw, bh);
     }
     cairo_t *cr = cairo_create(v->back);
     cairo_set_source_rgb(cr, 0, 0, 0);
     cairo_paint(cr);
     double sx = (double)v->width / page_w(v), sy = (double)v->height / page_h(v);
     v->scale = sx < sy ? sx : sy;
-    cairo_scale(cr, v->scale, v->scale);
+    cairo_scale(cr, v->scale * v->backing, v->scale * v->backing);
     draw_page(v->skin, v->w, cr, v->tab);
     cairo_destroy(cr);
     win_invalidate(v);
@@ -563,6 +566,12 @@ static void win_resize(view_t *v) { mac_resize(v->win, v->width, v->height); }
 static void win_invalidate(view_t *v) { mac_invalidate(v->win); }
 static void win_events(view_t *v) { (void)v; }   /* input comes as calls: mpc_ed_mouse(), mpc_ed_wheel() */
 void mpc_ed_tick(view_t *v) { tick(v); }
+void mpc_ed_backing(view_t *v, double scale) {
+    if (!(scale > 0 && scale <= 16)) scale = 1;
+    pthread_mutex_lock(&v->lock);
+    if (scale != v->backing) { v->backing = scale; v->dirty = 1; }
+    pthread_mutex_unlock(&v->lock);
+}
 void mpc_ed_mouse(view_t *v, int what, double x, double y) {
     pthread_mutex_lock(&v->lock);
     double s = v->scale > 0 ? v->scale : 1;   /* view points to skin pixels, as the page was last drawn */
@@ -579,9 +588,10 @@ void mpc_ed_wheel(view_t *v, double x, double y, int notches) {
     pthread_mutex_unlock(&v->lock);
     tick(v);
 }
-int mpc_ed_back(view_t *v, const uint8_t **data, int *width, int *height, int *stride) {
+int mpc_ed_back(view_t *v, const uint8_t **data, int *width, int *height, int *stride, double *scale) {
     pthread_mutex_lock(&v->lock);
     if (!v->back) { pthread_mutex_unlock(&v->lock); return 0; }
+    *scale = v->backing;
     cairo_surface_flush(v->back);
     *data = cairo_image_surface_get_data(v->back);
     *width = cairo_image_surface_get_width(v->back);
@@ -663,19 +673,22 @@ static void *editor_create(v3_t *w, const char *name) {
     v->width = page_w(v);
     v->height = page_h(v);
     v->scale = 1;
+    v->backing = 1;
     v->drag_param = v->press_param = -1;
     return &v->vt;
 }
 
 /* Test hook (tools/vst3_host_test.c): render page `tab` of the instance whose IComponent is `component` into a PNG, as the
- * window would show it now. Returns 1 on success, 0 without a skin. */
-__attribute__((visibility("default"))) int mpc_vst3_snapshot(void *component, int tab, const char *png) {
+ * window would show it now at its own size, scale back buffer pixels per skin pixel (1 for --shots; 2 is a Retina
+ * screen's). Returns 1 on success, 0 without a skin. */
+__attribute__((visibility("default"))) int mpc_vst3_snapshot(void *component, int tab, double scale, const char *png) {
     v3_t *w = FROM(component, comp);
     skin_t *s = skin_load();
     if (!s) return 0;
-    if (tab < 0 || tab >= s->ntabs) { skin_free(s); return 0; }
-    cairo_surface_t *im = cairo_image_surface_create(CAIRO_FORMAT_RGB24, s->w, s->h + TAB_H);
+    if (tab < 0 || tab >= s->ntabs || !(scale > 0 && scale <= 16)) { skin_free(s); return 0; }
+    cairo_surface_t *im = cairo_image_surface_create(CAIRO_FORMAT_RGB24, (int)lround(s->w * scale), (int)lround((s->h + TAB_H) * scale));
     cairo_t *cr = cairo_create(im);
+    if (scale != 1) cairo_scale(cr, scale, scale);
     draw_page(s, w, cr, tab);
     cairo_destroy(cr);
     int ok = cairo_surface_write_to_png(im, png) == CAIRO_STATUS_SUCCESS;

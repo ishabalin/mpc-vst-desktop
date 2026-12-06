@@ -19,6 +19,9 @@ void mac_invalidate(struct win *x);   /* the back buffer holds a new page: draw 
 
 /* the editor (vst3_editor.c), for the layer */
 void mpc_ed_tick(struct mpc_view *v);
+/* The window's backing scale (pixels per point: 2 on Retina, 1 otherwise): the next tick redraws the back buffer at the
+ * view's size in points × scale. The editor's sizes and mouse points stay in points. */
+void mpc_ed_backing(struct mpc_view *v, double scale);
 /* The left mouse button: down, dragged, up, at (x, y) in view points from the view's top left (a drag uses only y; up uses
  * neither). The edit goes to the host with performEdit (the main thread is its UI thread) and the view is ticked. */
 enum { MPC_ED_DOWN, MPC_ED_DRAG, MPC_ED_UP };
@@ -26,9 +29,10 @@ void mpc_ed_mouse(struct mpc_view *v, int what, double x, double y);
 /* The wheel: notches whole steps over the control at (x, y), in view points as above; up (> 0) raises it. One edit, as a
  * click's, then a tick. */
 void mpc_ed_wheel(struct mpc_view *v, double x, double y, int notches);
-/* With v->lock held: the back buffer (CAIRO_FORMAT_RGB24, 32-bit native-endian pixels, top row first). 0 if there is none
- * yet; then the lock is not held. mpc_ed_back_done() unlocks. */
-int mpc_ed_back(struct mpc_view *v, const uint8_t **data, int *width, int *height, int *stride);
+/* With v->lock held: the back buffer (CAIRO_FORMAT_RGB24, 32-bit native-endian pixels, top row first) and the backing scale
+ * it was made for (its pixels per view point). 0 if there is none yet; then the lock is not held. mpc_ed_back_done()
+ * unlocks. */
+int mpc_ed_back(struct mpc_view *v, const uint8_t **data, int *width, int *height, int *stride, double *scale);
 void mpc_ed_back_done(struct mpc_view *v);
 
 #endif
