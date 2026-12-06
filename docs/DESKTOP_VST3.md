@@ -146,6 +146,11 @@ X11 are installed (`pkg-config cairo freetype2 x11`).
 `--shots <dir>` also writes every page as the editor draws it to `<dir>/page<N>.png`, after the audio and MIDI tests so
 readouts show something. Use it to look over a skin without a DAW.
 
+`tools/test_vst3_docker.sh <port>/vst.json [--passthrough] [--shots <dir>]` runs the same test in a Debian trixie arm64
+container under Xvfb, so the X11 window test runs from a Mac or any Docker host. The image is built on first use and kept
+under a tag named after its recipe's hash. This repo, the port's folder and mpc-vst-plugins are mounted at their host paths,
+and the build writes into the port's `build/vst3-san` as it would on Linux.
+
 `--passthrough` is for an effect that passes audio unchanged, such as an analyser. Its output must then equal its input
 at the reported latency, which checks the resampling and the latency together.
 
