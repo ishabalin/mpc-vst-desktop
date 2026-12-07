@@ -33,7 +33,7 @@
 #define DRAG_PX 300.0     /* a vertical drag across this many skin pixels covers a knob's whole range */
 
 enum { IT_IMG, IT_FILM, IT_BTN, IT_LABEL, IT_HIT };
-enum { HIT_RADIO, HIT_TOGGLE, HIT_DRAG };
+enum { HIT_RADIO, HIT_TOGGLE, HIT_DRAG, HIT_PULSE };
 
 typedef struct { int p, i; } cond_t;
 typedef struct {
@@ -158,7 +158,7 @@ static skin_t *skin_load(void) {
         it->id = atoi(field(fl, nf, "id"));
         it->n = atoi(field(fl, nf, "n"));
         const char *m = field(fl, nf, "mode");
-        it->mode = !strcmp(m, "radio") ? HIT_RADIO : !strcmp(m, "drag") ? HIT_DRAG : HIT_TOGGLE;
+        it->mode = !strcmp(m, "radio") ? HIT_RADIO : !strcmp(m, "drag") ? HIT_DRAG : !strcmp(m, "pulse") ? HIT_PULSE : HIT_TOGGLE;
         if (kind == IT_LABEL) {
             const char *j = field(fl, nf, "just"), *st = field(fl, nf, "style");
             it->just = *j == 'c' ? 1 : *j == 'r' ? 2 : 0;
@@ -482,6 +482,11 @@ static void press(view_t *v, double px, double py) {
         ui_set(v, p, v->drag_start_v, 0);
         return;
     }
+    if (it->mode == HIT_PULSE) {   /* ResetOnGestureEnd: 1, then 0, as MPC writes it at touch-down; one edit */
+        ui_set(v, p, 1, 0);
+        ui_set(v, p, 0, 2);
+        return;
+    }
     if (it->mode == HIT_RADIO) {
         ui_set(v, p, it->n > 1 ? (double)it->id / (it->n - 1) : 0, 3);
         for (int j = 0; j < NPARAMS; j++)   /* an option picked closes its list (popup.h popup_picked) */
@@ -515,7 +520,7 @@ static void unpress(view_t *v) {
 static void wheel(view_t *v, double px, double py, int n) {
     if (py < TAB_H || !n) return;
     const item_t *it = hit_at(v, px, py - TAB_H);
-    if (!it || it->param < 0 || it->param >= NPARAMS || popup_is(it->param)) return;
+    if (!it || it->param < 0 || it->param >= NPARAMS || popup_is(it->param) || it->mode == HIT_PULSE) return;
     int p = it->param, steps = param_steps(p);
     if (it->mode != HIT_DRAG && steps == 0) return;
     double step = steps > 0 ? 1.0 / steps : 0.01, val = clamp01(get_norm(v->w, p) + n * step);

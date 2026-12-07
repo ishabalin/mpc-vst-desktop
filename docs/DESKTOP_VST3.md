@@ -160,12 +160,21 @@ the new size at once); `--shots` draws as on Linux.
     horizontally to 70 % at most, then cut off with "..." (2026-12-06). RMXXXL's FILTER readout, 82 px wide, shows
     "LPF 40 Hz" as "LPF 40 ...", matching the owner's report of the device. Before this change, long values were clipped
     at both ends of the box. Text that fits is drawn as before.
+
+  A component's handle remapping may bind a handle to `ResetOnGestureEnd/Parameter N` as well as `Parameter N`: MPC
+  writes that parameter back to 0 when the touch ends. A `Mouse Down → Toggle Switch` on such a handle becomes a `pulse`
+  touch area. The action's own handle picks the parameter (an XYPad's `Down`), and `Data` is used when it names none
+  (2026-12-07, offline, on Revoke's patched skin: 22 pulse buttons, Down/X/Y on its two XYPads). A component with an
+  `XYPad` gets no touch area yet, and its X/Y and puck aren't drawn. A handle that a component uses but whose remap
+  leaves unbound, or a remap value the converter can't read, is printed as a warning. `tools/desktop_skin_test.py
+  [<skin folder> ...]` tests these bindings, and checks each skin folder given for unbound handles.
 - **Pages.** MPC puts page tabs on its function keys; here a strip above the page holds them. The window is the page
   (1280 x 628) plus the 44 px strip, and resizes keeping that shape.
 - **Mouse.** A click is a touch:
   - buttons and list options pick their option
   - toggles flip
   - momentary buttons are held while pressed
+  - a pulse (`ResetOnGestureEnd`) writes 1, then 0, at the press, as one edit; the wheel leaves it alone
   - knobs and sliders drag vertically (300 px for the whole range, in steps for stepped parameters)
   - the wheel nudges a control: a step per notch for a stepped parameter, 1 % otherwise. On macOS a mouse wheel's notch
     is a line; a trackpad's or Magic Mouse's points add up, 10 to a notch. Momentum after the fingers lift is ignored, and

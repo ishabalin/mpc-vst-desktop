@@ -18,7 +18,14 @@ option i (IndexedEnabling: when= panels, open popups). Parameters are the VST2 i
     film    x y w h src= param= frames= [if=] a filmstrip frame chosen by the value (knobs, sliders, pictures)
     btn     x y w h on= off= param= id= n= [if=]   on/off image: on while the value is option id of n (n = 1: while on)
     label   x y w h param= kind=value|name text= just=l|c|r upper= colour=AARRGGBB size= style= [if=]
-    hit     x y w h param= mode=radio|toggle|drag id= n= [if=]
+    hit     x y w h param= mode=radio|toggle|drag|pulse id= n= [if=]
+                                              pulse: a click writes 1, then 0 (a ResetOnGestureEnd binding)
+
+Bindings: a component's "handle remapping" maps each handle it uses ("Data", or the name a sub-component, an XYPad axis
+or an action gives) to `Parameter N`, or to `ResetOnGestureEnd/Parameter N`. MPC writes such a parameter back to 0 when
+the gesture ends, so a Mouse Down -> Toggle Switch on it is a pulse: 1 at touch-down, then 0 (Revoke's type buttons and
+its XYPads' Down handle; Revoke docs/PARAMS.md). A component with an XYPad gets no hit here yet: a press there must also
+write X and Y and reset both on release, which is the XYPad item's job.
 """
 import json
 import os
@@ -38,14 +45,37 @@ def rect(b):
     return [int(round(float(v))) for v in b["bounds"].split()]
 
 
+RESET = "ResetOnGestureEnd/"
+
+
 def remap(c):
-    """handle name -> parameter index, from a component's "handle remapping" ("Data" -> "Parameter 12")."""
-    out = {}
+    """A component's "handle remapping": ({handle name: parameter index}, {the handles reset at gesture end}, [values
+    not understood]). "Data" -> "Parameter 12" binds Data to 12; "Down" -> "ResetOnGestureEnd/Parameter 39" binds Down to
+    39 and puts it in the reset set."""
+    out, reset, bad = {}, set(), []
     for m in c["handle remapping"]["map"]:
-        g = re.match(r"Parameter (\d+)$", m.get("value", ""))
-        if g:
-            out[m.get("key", "Data")] = int(g.group(1))
-    return out
+        key, value = m.get("key", "Data"), m.get("value", "")
+        g = re.match(r"(%s)?Parameter (\d+)$" % re.escape(RESET), value)
+        if not g:
+            bad.append("%s -> %s" % (key, value))
+            continue
+        out[key] = int(g.group(2))
+        if g.group(1):
+            reset.add(key)
+    return out, reset, bad
+
+
+def used_handles(d):
+    """The handle names a component definition reads or writes: its actions', its sub-components' and its XYPads' axes."""
+    used = {a.get("handleName") or "Data" for a in d.get("actions", [])}
+    for s in d["componentsData"]:
+        sd = s["componentData"]
+        dd = sd.get("data", {})
+        if sd["type"] == "XYPad":
+            used.update(h for h in (dd.get("xPositionHandle"), dd.get("yPositionHandle")) if h)
+        elif dd.get("handleName"):
+            used.add(dd["handleName"])
+    return used
 
 
 def clean(s):
@@ -57,10 +87,12 @@ def convert(skin_dir, out_dir):
     if not os.path.exists(tui):
         tui = os.path.join(skin_dir, "Plugin Skins", "TUI.json")
     src_dir = os.path.dirname(tui)
-    t = json.load(open(tui))["pageData"]
+    with open(tui) as f:
+        t = json.load(f)["pageData"]
     defs = {d["key"]: d["value"] for d in t["componentDefinitions"]["localComponentDefinitions"]}
     os.makedirs(out_dir, exist_ok=True)
     images = set()
+    unresolved = []   # "page/component: handle", for each handle a component uses that its remap leaves unbound
     lines = ["mpcskin\t1"]
     size = None
 
@@ -88,7 +120,11 @@ def convert(skin_dir, out_dir):
             d = defs.get(cd["type"])
             if d is None:
                 continue
-            params = remap(c)
+            params, reset, bad = remap(c)
+            who = "%s/%s" % (tab["tabName"], cd.get("name") or cd["type"])
+            unresolved += ["%s: %s" % (who, b) for b in bad]
+            if params or bad:   # a component bound to nothing is a picture or a frame; its handles never had a parameter
+                unresolved += ["%s: %s" % (who, h) for h in sorted(used_handles(d) - set(params))]
             data_p = params.get("Data", -1)
             group = None   # the Button's (id, n, param) and rect, which say how a tap sets the value
             btn_rect = None
@@ -124,16 +160,22 @@ def convert(skin_dir, out_dir):
                         sgeo, p, kind, clean(cd.get("name", "")) if kind == "name" else "", j, int(ts.get("case") == "Upper Case"),
                         ts.get("colour", "ffffffff"), float(ts.get("font", {}).get("height", 20)), clean(ts.get("font", {}).get("style", "SemiBold")), cond))
             acts = {(a["onAction"], a["handler"]) for a in d.get("actions", [])}
+            # the handle a touch-down toggles: the action's own (an XYPad's "Down"), "Data" when it names none
+            down = next((a.get("handleName") or "Data" for a in d.get("actions", [])
+                         if (a["onAction"], a["handler"]) == ("Mouse Down", "Toggle Switch")), "Data")
+            xypad = any(s["componentData"]["type"] == "XYPad" for s in d["componentsData"])
             # On MPC a Button takes a touch itself (segments, popup options, toggles), unless a value label lies over it
             # (then the component needs its own Mouse Down -> Toggle Switch; without one it does not respond to touch).
             covered = btn_rect is not None and any(
                 lx < btn_rect[0] + btn_rect[2] and btn_rect[0] < lx + lw and ly < btn_rect[1] + btn_rect[3] and btn_rect[1] < ly + lh
                 for lx, ly, lw, lh in value_rects)
             tap = ("Mouse Down", "Toggle Switch") in acts or (group is not None and not covered)
-            if d.get("ignoreMousePresses"):
+            if d.get("ignoreMousePresses") or xypad:
                 tap = False
-            if tap and (data_p >= 0 or group):
-                bid, n, gp = group or (1, 1, data_p)
+            if tap and group is None and down in reset:
+                lines.append("hit\t%s\tparam=%d\tmode=pulse\tid=1\tn=1%s" % (geo, params[down], cond))
+            elif tap and (params.get(down, data_p) >= 0 or group):
+                bid, n, gp = group or (1, 1, params.get(down, data_p))
                 mode = "radio" if n > 1 else "toggle"
                 lines.append("hit\t%s\tparam=%d\tmode=%s\tid=%d\tn=%d%s" % (geo, gp, mode, bid, n, cond))
             elif data_p >= 0 and has_knob and ("Mouse Down", "Q-Link") in acts:
@@ -144,12 +186,15 @@ def convert(skin_dir, out_dir):
             shutil.copyfile(s, os.path.join(out_dir, os.path.basename(name)))
         else:
             sys.stderr.write("warning: desktop skin: %s is missing\n" % name)
-    open(os.path.join(out_dir, "desktop.skin"), "w").write("\n".join(lines) + "\n")
-    return len(t["tabs"]), len(lines), len(images)
+    with open(os.path.join(out_dir, "desktop.skin"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    for u in unresolved:
+        sys.stderr.write("warning: desktop skin: unbound handle %s\n" % u)
+    return len(t["tabs"]), len(lines), len(images), unresolved
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    tabs, n, imgs = convert(sys.argv[1], sys.argv[2])
-    print("desktop skin: %d pages, %d items, %d images" % (tabs, n, imgs))
+    tabs, n, imgs, unresolved = convert(sys.argv[1], sys.argv[2])
+    print("desktop skin: %d pages, %d items, %d images, %d unbound handles" % (tabs, n, imgs, len(unresolved)))
