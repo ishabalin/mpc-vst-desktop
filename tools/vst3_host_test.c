@@ -433,7 +433,7 @@ static target_t find_radio(plug_t *pl, const char *so_path) {
         int x, y, w, h, p, id, n;
         if (t.vp < 0 && t.tabs == 1 && !strstr(line, "\tif=")
             && sscanf(line, "label\tx=%d\ty=%d\tw=%d\th=%d\tparam=%d\tkind=value", &x, &y, &w, &h, &p) == 5) t.vp = p;
-        if (t.dp < 0 && t.tabs == 1 && !strstr(line, "\tif=")
+        if (t.dp < 0 && t.tabs == 1 && !strstr(line, "\tif=") && strstr(line, "\tmode=drag\t")   /* sscanf can't check it */
             && sscanf(line, "hit\tx=%d\ty=%d\tw=%d\th=%d\tparam=%d\tmode=drag", &x, &y, &w, &h, &p) == 5) {
             t.dx = x + w / 2; t.dy = y + h / 2; t.dp = p;
         }
