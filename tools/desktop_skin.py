@@ -20,12 +20,15 @@ option i (IndexedEnabling: when= panels, open popups). Parameters are the VST2 i
     label   x y w h param= kind=value|name text= just=l|c|r upper= colour=AARRGGBB size= style= [if=]
     hit     x y w h param= mode=radio|toggle|drag|pulse id= n= [if=]
                                               pulse: a click writes 1, then 0 (a ResetOnGestureEnd binding)
+    xy      x y w h src= param= px= py= reset= [if=]   an XYPad: drawn (the puck src at X/Y) and touched (a hit).
+                                              param is its Down (-1: none), px/py its X and Y (-1: unbound), reset
+                                              the ones bound on ResetOnGestureEnd, of d, x and y (as in "dxy")
 
 Bindings: a component's "handle remapping" maps each handle it uses ("Data", or the name a sub-component, an XYPad axis
 or an action gives) to `Parameter N`, or to `ResetOnGestureEnd/Parameter N`. MPC writes such a parameter back to 0 when
 the gesture ends, so a Mouse Down -> Toggle Switch on it is a pulse: 1 at touch-down, then 0 (Revoke's type buttons and
-its XYPads' Down handle; Revoke docs/PARAMS.md). A component with an XYPad gets no hit here yet: a press there must also
-write X and Y and reset both on release, which is the XYPad item's job.
+its XYPads' Down handle; Revoke docs/PARAMS.md). A component with an XYPad gets no hit: its `xy` item takes the press,
+and writes Down, X and Y together, as MPC does (wrapper/vst3_editor.c, xy_press).
 """
 import json
 import os
@@ -130,6 +133,10 @@ def convert(skin_dir, out_dir):
             btn_rect = None
             value_rects = []   # value labels: one over the button takes the touch (shadow_skin.py, list rows)
             has_knob = False
+            # the handle a touch-down toggles: the action's own (an XYPad's "Down"), "Data" when it names none
+            down_act = next((a.get("handleName") or "Data" for a in d.get("actions", [])
+                             if (a["onAction"], a["handler"]) == ("Mouse Down", "Toggle Switch")), None)
+            down = down_act or "Data"
             for s in d["componentsData"]:
                 sd = s["componentData"]
                 if s["bounds"].get("whenVisible") == "WhenFocussed" or sd["type"] == "Focus":
@@ -149,6 +156,12 @@ def convert(skin_dir, out_dir):
                     if group is None:
                         group, btn_rect = (bid, n, p), (sx, sy, sw, sh)
                     lines.append("btn\t%s\ton=%s\toff=%s\tparam=%d\tid=%d\tn=%d%s" % (sgeo, img(on) if on else "", img(off) if off else "", p, bid, n, cond))
+                elif sd["type"] == "XYPad" and not d.get("ignoreMousePresses"):
+                    xh, yh = dd.get("xPositionHandle"), dd.get("yPositionHandle")
+                    flags = "".join(k for k, hd in (("d", down_act), ("x", xh), ("y", yh)) if hd in reset)
+                    lines.append("xy\t%s\tsrc=%s\tparam=%d\tpx=%d\tpy=%d\treset=%s%s" % (
+                        sgeo, img(dd["image"]) if dd.get("image") else "", params.get(down_act, -1) if down_act else -1,
+                        params.get(xh, -1), params.get(yh, -1), flags, cond))
                 elif sd["type"] == "Label":
                     ts = dd.get("textStyle", {})
                     just = ts.get("justification", "")
@@ -160,9 +173,6 @@ def convert(skin_dir, out_dir):
                         sgeo, p, kind, clean(cd.get("name", "")) if kind == "name" else "", j, int(ts.get("case") == "Upper Case"),
                         ts.get("colour", "ffffffff"), float(ts.get("font", {}).get("height", 20)), clean(ts.get("font", {}).get("style", "SemiBold")), cond))
             acts = {(a["onAction"], a["handler"]) for a in d.get("actions", [])}
-            # the handle a touch-down toggles: the action's own (an XYPad's "Down"), "Data" when it names none
-            down = next((a.get("handleName") or "Data" for a in d.get("actions", [])
-                         if (a["onAction"], a["handler"]) == ("Mouse Down", "Toggle Switch")), "Data")
             xypad = any(s["componentData"]["type"] == "XYPad" for s in d["componentsData"])
             # On MPC a Button takes a touch itself (segments, popup options, toggles), unless a value label lies over it
             # (then the component needs its own Mouse Down -> Toggle Switch; without one it does not respond to touch).

@@ -37,7 +37,7 @@ static void win_events(view_t *v) {
             else if (e.xbutton.button == 4 || e.xbutton.button == 5) wheel(v, e.xbutton.x / s, e.xbutton.y / s, e.xbutton.button == 4 ? 1 : -1);
             break;
         case ButtonRelease: if (e.xbutton.button == 1) unpress(v); break;
-        case MotionNotify: motion(v, e.xmotion.y / s); break;
+        case MotionNotify: motion(v, e.xmotion.x / s, e.xmotion.y / s); break;
         default: break;
         }
     }

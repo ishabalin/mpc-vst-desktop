@@ -13,7 +13,8 @@
  * MIDI tool makes no sound); a list parameter set through process()
  * survives getState/setState into a second instance; the editor, when built in: createView, the platform type (X11EmbedWindowID
  * on Linux, NSView on macOS), size and its aspect-keeping constraint; with HOST_X11 (Linux) it is opened in a hidden X11
- * window, with HOST_COCOA (macOS, built as Objective-C) in an NSWindow out of sight, 20 times. --shots <dir>
+ * window, with HOST_COCOA (macOS, built as Objective-C) in an NSWindow out of sight, 20 times; in either, each XYPad on
+ * page 1 is pressed, dragged and released, and the host must see the writes in MPC's order (find_xy). --shots <dir>
  * renders every skin page as the editor would draw it now (after the audio and MIDI tests, so readouts show something) to
  * <dir>/page<N>.png. Exit status 0 = all passed. */
 #include "vst3_abi.h"
@@ -406,27 +407,46 @@ static tresult rl_unreg_tm(void *s, void *h) { if (FF(s, loop)->timer == h) FF(s
 static const PlugFrameVtbl fr_vtbl = { fr_q, fr_ref, fr_rel, fr_resize };
 static const RunLoopVtbl rl_vtbl = { rl_q, rl_ref, rl_rel, rl_reg_ev, rl_unreg_ev, rl_reg_tm, rl_unreg_tm };
 
-/* a DAW's IComponentHandler: records the editor's last gesture */
-typedef struct { const IComponentHandlerVtbl *v; int begins, ends, edits; uint32_t id; double value; } fake_handler_t;
+/* a DAW's IComponentHandler: records the editor's last gesture, and every call in order (calls; ncalls counts past
+ * MAX_CALLS) */
+typedef struct { char op; uint32_t id; double v; } call_t;   /* op: 'b' beginEdit, 'p' performEdit, 'e' endEdit */
+#define MAX_CALLS 64
+typedef struct {
+    const IComponentHandlerVtbl *v;
+    int begins, ends, edits;
+    uint32_t id;
+    double value;
+    int ncalls;
+    call_t calls[MAX_CALLS];
+} fake_handler_t;
+static void fh_log(fake_handler_t *h, char op, uint32_t id, double v) {
+    if (h->ncalls < MAX_CALLS) h->calls[h->ncalls] = (call_t){ op, id, v };
+    h->ncalls++;
+}
 static tresult fh_q(void *s, const TUID iid, void **o) { (void)s; (void)iid; *o = NULL; return kNoInterface; }
 static uint32_t fh_ref(void *s) { (void)s; return 1; }
-static tresult fh_begin(void *s, uint32_t id) { ((fake_handler_t *)s)->begins++; ((fake_handler_t *)s)->id = id; return kResultOk; }
-static tresult fh_perform(void *s, uint32_t id, double v) { fake_handler_t *h = s; h->edits += h->id == id; h->value = v; return kResultOk; }
-static tresult fh_end(void *s, uint32_t id) { ((fake_handler_t *)s)->ends += ((fake_handler_t *)s)->id == id; return kResultOk; }
+static tresult fh_begin(void *s, uint32_t id) { fake_handler_t *h = s; h->begins++; h->id = id; fh_log(h, 'b', id, 0); return kResultOk; }
+static tresult fh_perform(void *s, uint32_t id, double v) { fake_handler_t *h = s; h->edits += h->id == id; h->value = v; fh_log(h, 'p', id, v); return kResultOk; }
+static tresult fh_end(void *s, uint32_t id) { fake_handler_t *h = s; h->ends += h->id == id; fh_log(h, 'e', id, 0); return kResultOk; }
 static tresult fh_restart(void *s, int32_t f) { (void)s; (void)f; return kResultOk; }
 static const IComponentHandlerVtbl fh_vtbl = { fh_q, fh_ref, fh_ref, fh_begin, fh_perform, fh_end, fh_restart };
+#define FH_NEW ((fake_handler_t){ .v = &fh_vtbl, .id = 0xFFFFFFFFu, .value = -1 })   /* nothing recorded yet */
 
 /* From the bundle's desktop.skin (next to the binary: ../Resources/skin): the radio button to click (p < 0 if none), the
  * parameter of the first value readout on the first page that is always shown (vp < 0 if none), and the first knob there
  * (a drag hit; dp < 0 if none) */
 typedef struct { int tabs, tab, x, y, p; double want; int vp; int dx, dy, dp; } target_t;
+static void skin_file(const char *so_path, const char *name, char *path, size_t len) {   /* <bundle>/Contents/Resources/skin/<name> */
+    snprintf(path, len, "%s", so_path);
+    char *slash = strrchr(path, '/');
+    if (slash) *slash = 0;
+    strncat(path, "/../Resources/skin/", len - strlen(path) - 1);
+    strncat(path, name, len - strlen(path) - 1);
+}
 static target_t find_radio(plug_t *pl, const char *so_path) {
     target_t t = { 0, 0, 0, 0, -1, 0, -1, 0, 0, -1 };
     char path[1024], line[4096];
-    snprintf(path, sizeof path, "%s", so_path);
-    char *slash = strrchr(path, '/');
-    if (slash) *slash = 0;
-    strncat(path, "/../Resources/skin/desktop.skin", sizeof path - strlen(path) - 1);
+    skin_file(so_path, "desktop.skin", path, sizeof path);
     FILE *sk = fopen(path, "r");
     while (sk && fgets(line, sizeof line, sk)) {
         if (!strncmp(line, "tab\t", 4)) t.tabs++;
@@ -446,6 +466,110 @@ static target_t find_radio(plug_t *pl, const char *so_path) {
     if (sk) fclose(sk);
     return t;
 }
+
+/* ---- an XYPad, driven as MPC drives one ----
+ * Each `xy` item on page 1 that is always shown, with Down, X and Y all on ResetOnGestureEnd (Revoke's Lever and Roll
+ * strip: probe 9's XY B), and its puck's size from the PNG's header. The gesture: a press at a quarter across and three quarters down,
+ * a drag straight up to a quarter down, a drag out of the pad 40 px up and left (X clamps to 0, Y to 1), and the release
+ * there. What the editor must write, as probe 9 logged MPC writing it (Revoke test/fixtures/revoke-probe9.log, XY B):
+ * the press: X, Y, then Down 1 and 0; a drag: the axes that change; the release: X 0, then Y 0. Each axis is one edit from
+ * the press to the release, Down one edit at the press. Values are the puck's centre over the pad less the puck, in whole
+ * pixels, Y up from the bottom. */
+typedef struct { int ok, x, y, w, h, down, px, py, pw, ph; double pt[3][2]; } xy_target_t;
+static const char *skin_field(const char *line, const char *key) {   /* the value after "\t<key>=" ("" if none) */
+    char k[32];
+    snprintf(k, sizeof k, "\t%s=", key);
+    const char *f = strstr(line, k);
+    return f ? f + strlen(k) : "";
+}
+static xy_target_t xy_target(const char *so_path, const char *line) {
+    xy_target_t t;
+    memset(&t, 0, sizeof t);
+    char path[1024], src[256] = "";
+    t.x = atoi(skin_field(line, "x")); t.y = atoi(skin_field(line, "y"));
+    t.w = atoi(skin_field(line, "w")); t.h = atoi(skin_field(line, "h"));
+    t.down = atoi(skin_field(line, "param")); t.px = atoi(skin_field(line, "px")); t.py = atoi(skin_field(line, "py"));
+    sscanf(skin_field(line, "src"), "%255[^\t\n]", src);
+    t.ok = t.down >= 0 && t.px >= 0 && t.py >= 0 && t.w > 0 && t.h > 0;
+    if (!t.ok) return t;
+    unsigned char hd[24];
+    skin_file(so_path, src, path, sizeof path);
+    FILE *pf = src[0] ? fopen(path, "rb") : NULL;
+    if (pf && fread(hd, 1, 24, pf) == 24 && !memcmp(hd, "\x89PNG", 4)) {
+        t.pw = (int)(((unsigned)hd[16] << 24 | (unsigned)hd[17] << 16 | (unsigned)hd[18] << 8 | hd[19]));
+        t.ph = (int)(((unsigned)hd[20] << 24 | (unsigned)hd[21] << 16 | (unsigned)hd[22] << 8 | hd[23]));
+    }
+    if (pf) fclose(pf);
+    if (t.pw > t.w) t.pw = t.w;
+    if (t.ph > t.h) t.ph = t.h;
+    t.pt[0][0] = t.x + t.w / 4;  t.pt[0][1] = t.y + 3 * t.h / 4;   /* the press */
+    t.pt[1][0] = t.pt[0][0];     t.pt[1][1] = t.y + t.h / 4;       /* straight up */
+    t.pt[2][0] = fmax(t.x - 40, 0); t.pt[2][1] = fmax(t.y - 40, -40);   /* out, up and left; the release */
+    return t;
+}
+#define MAX_XY 8
+static int find_xy(const char *so_path, xy_target_t *t) {   /* up to MAX_XY of them, in the skin's order */
+    char path[1024], line[4096];
+    int tabs = 0, n = 0;
+    skin_file(so_path, "desktop.skin", path, sizeof path);
+    FILE *sk = fopen(path, "r");
+    while (sk && n < MAX_XY && fgets(line, sizeof line, sk)) {
+        if (!strncmp(line, "tab\t", 4)) tabs++;
+        if (tabs != 1 || strncmp(line, "xy\t", 3) || strstr(line, "\tif=")) continue;
+        const char *r = skin_field(line, "reset");
+        if (!strchr(r, 'd') || !strchr(r, 'x') || !strchr(r, 'y')) continue;
+        t[n] = xy_target(so_path, line);
+        n += t[n].ok;
+    }
+    if (sk) fclose(sk);
+    return n;
+}
+static double xy_x(const xy_target_t *t, double px) {
+    double v = round(px - t->x - t->pw / 2.0) / (t->w - t->pw);
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+static double xy_y(const xy_target_t *t, double py) {
+    double v = round(t->y + t->h - t->ph / 2.0 - py) / (t->h - t->ph);
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+/* What the editor must write: for the whole gesture (whole = 1), or for a press and then the view removed (whole = 0: the
+ * touch ends as at a release). Returns the count. */
+static int xy_expect(const xy_target_t *t, int whole, call_t *c) {
+    int n = 0;
+    uint32_t X = (uint32_t)t->px, Y = (uint32_t)t->py, D = (uint32_t)t->down;
+    double x = xy_x(t, t->pt[0][0]), y = xy_y(t, t->pt[0][1]);
+    c[n++] = (call_t){ 'b', X, 0 }; c[n++] = (call_t){ 'p', X, x };
+    c[n++] = (call_t){ 'b', Y, 0 }; c[n++] = (call_t){ 'p', Y, y };
+    c[n++] = (call_t){ 'b', D, 0 }; c[n++] = (call_t){ 'p', D, 1 }; c[n++] = (call_t){ 'p', D, 0 }; c[n++] = (call_t){ 'e', D, 0 };
+    for (int k = 1; whole && k < 3; k++) {
+        double nx = xy_x(t, t->pt[k][0]), ny = xy_y(t, t->pt[k][1]);
+        if (nx != x) c[n++] = (call_t){ 'p', X, x = nx };
+        if (ny != y) c[n++] = (call_t){ 'p', Y, y = ny };
+    }
+    c[n++] = (call_t){ 'p', X, 0 }; c[n++] = (call_t){ 'e', X, 0 };
+    c[n++] = (call_t){ 'p', Y, 0 }; c[n++] = (call_t){ 'e', Y, 0 };
+    return n;
+}
+static void calls_text(const call_t *c, int n, char *buf, size_t len) {
+    size_t o = 0;
+    buf[0] = 0;
+    for (int i = 0; i < n && o < len; i++)
+        o += (size_t)snprintf(buf + o, len - o, c[i].op == 'p' ? "%s%c%u=%.4f" : "%s%c%u", i ? " " : "", c[i].op, c[i].id, c[i].v);
+}
+static int xy_check(const char *who, const char *what, const fake_handler_t *fh, const xy_target_t *t, int whole) {
+    call_t want[32];
+    int n = xy_expect(t, whole, want), ok = fh->ncalls == n;
+    for (int i = 0; ok && i < n; i++)
+        ok = fh->calls[i].op == want[i].op && fh->calls[i].id == want[i].id && fabs(fh->calls[i].v - want[i].v) < 1e-9;
+    if (!ok) {
+        char got[2048], exp[2048];
+        calls_text(fh->calls, fh->ncalls < MAX_CALLS ? fh->ncalls : MAX_CALLS, got, sizeof got);
+        calls_text(want, n, exp, sizeof exp);
+        CHECK(0, "%s: on the XYPad at %d,%d (%dx%d, puck %dx%d), %s gave %d calls (b begin, p perform, e end):\n  %s\n"
+              "want %d:\n  %s", who, t->x, t->y, t->w, t->h, t->pw, t->ph, what, fh->ncalls, got, n, exp);
+    }
+    return ok;
+}
 #endif
 
 #ifdef HOST_X11
@@ -462,6 +586,21 @@ static void pump(fake_frame_t *f, int ms) {
         else if (!f->fd_handler) { struct timespec ts = { 0, 10000000 }; nanosleep(&ts, NULL); }
         if (f->timer) VT(TimerHandlerVtbl, f->timer)->onTimer(f->timer);
     }
+}
+
+/* the left button pressed (ButtonPress), dragged (MotionNotify) or released at (x, y) in the editor's window */
+static void x11_mouse(Display *dpy, Window w, Window root, int type, int x, int y) {
+    XEvent e;
+    memset(&e, 0, sizeof e);
+    long mask = type == ButtonPress ? ButtonPressMask : type == ButtonRelease ? ButtonReleaseMask : PointerMotionMask;
+    if (type == MotionNotify) {
+        e.xmotion.type = type; e.xmotion.display = dpy; e.xmotion.window = w; e.xmotion.root = root;
+        e.xmotion.x = x; e.xmotion.y = y; e.xmotion.state = Button1Mask; e.xmotion.same_screen = True;
+    } else {
+        e.xbutton.type = type; e.xbutton.display = dpy; e.xbutton.window = w; e.xbutton.root = root;
+        e.xbutton.x = x; e.xbutton.y = y; e.xbutton.button = Button1; e.xbutton.same_screen = True;
+    }
+    XSendEvent(dpy, w, False, mask, &e);
 }
 
 static void test_window(plug_t *pl, const char *so_path) {
@@ -485,7 +624,7 @@ static void test_window(plug_t *pl, const char *so_path) {
     CHECK(nk == 1, "editor: %u child windows (want 1)", nk);
     if (nk == 1 && hp >= 0) {
         if (!setup(pl, 44100)) CHECK(0, "editor window: setup");
-        fake_handler_t fh = { &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+        fake_handler_t fh = FH_NEW;
         pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
         for (int k = 0; k < 4; k++) {   /* press and release on the page's tab (above the page, 44 px), then on the button */
             int type = k & 1 ? ButtonRelease : ButtonPress;
@@ -513,8 +652,33 @@ static void test_window(plug_t *pl, const char *so_path) {
         printf("editor window: drawn, a click on page %d set parameter %d to %g\n", htab + 1, hp, got);
         teardown(pl);
     } else printf("editor window: drawn (no radio button to click)\n");
+    /* each XYPad on page 1: a press, two drags (the second out of the pad) and the release, as MPC writes them; then a
+     * press on the last, and the view removed mid-touch */
+    xy_target_t xts[MAX_XY];
+    int nxy = nk == 1 ? find_xy(so_path, xts) : 0, xy_whole = 0, xy_closed = -1;
+    fake_handler_t fh = FH_NEW;
+    if (nxy) {
+        pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
+        for (int i = 0; i <= nxy; i++) {
+            const xy_target_t *xt = &xts[i < nxy ? i : nxy - 1];
+            fh = FH_NEW;
+            x11_mouse(dpy, kids[0], root, ButtonPress, (int)xt->pt[0][0], (int)xt->pt[0][1] + 44);
+            for (int k = 1; i < nxy && k < 3; k++) x11_mouse(dpy, kids[0], root, MotionNotify, (int)xt->pt[k][0], (int)xt->pt[k][1] + 44);
+            if (i < nxy) x11_mouse(dpy, kids[0], root, ButtonRelease, (int)xt->pt[2][0], (int)xt->pt[2][1] + 44);
+            XFlush(dpy);
+            pump(&f, 100);
+            if (i < nxy) xy_whole += xy_check("editor window", "a press, two drags and a release", &fh, xt, 1);
+        }
+    }
     if (kids) XFree(kids);
     CHECK(v->removed(view) == kResultOk, "editor: removed");
+    if (nxy) {
+        xy_closed = xy_check("editor window", "a press and then removed()", &fh, &xts[nxy - 1], 0);
+        pl->e->setComponentHandler(pl->ctrl, NULL);
+        for (int i = 0; i < nxy; i++) printf("%s%d", i ? "/" : "editor window: the XYPads with Down ", xts[i].down);
+        printf(" wrote MPC's order for a press, drags and release in %d of %d, and %s for a press and removed() on %d\n",
+               xy_whole, nxy, xy_closed ? "did" : "did NOT", xts[nxy - 1].down);
+    }
     CHECK(!f.fd_handler && !f.timer, "editor: still registered with the run loop after removed()");
     CHECK(v->release(view) == 0, "editor: view still referenced after release");
     XQueryTree(dpy, parent, &root, &par, &kids, &nk);
@@ -661,8 +825,11 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
     [win orderBack:nil];
     NSView *content = win.contentView;
     target_t t = find_radio(pl, so_path);
+    xy_target_t xts[MAX_XY];
+    int nxy = find_xy(so_path, xts), xy_whole = 0, xy_closed = -1;
+    const xy_target_t *last_xy = nxy ? &xts[nxy - 1] : NULL;   /* removed() mid-touch: on the last (Revoke's Lever) */
     double radio_was = t.p >= 0 ? pl->e->getParamNormalized(pl->ctrl, (uint32_t)t.p) : 0;   /* restored after the click */
-    fake_handler_t fh = { &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+    fake_handler_t fh = FH_NEW;
     pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
     int rounds = 0, follow_ms = -1, clicked = 0, dragged = -1, snap_largest = -1, resized = 0;
     long snap_off = -1, snap_w = 0, snap_h = 0, small_off = -1, small_w = 0, small_h = 0, big_off = -1;
@@ -721,7 +888,7 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
             if (t.dp >= 0) {
                 drag_from = pl->e->getParamNormalized(pl->ctrl, (uint32_t)t.dp);
                 int dir = drag_from < 0.5 ? -1 : 1;   /* up raises the value */
-                fh = (fake_handler_t){ &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+                fh = FH_NEW;
                 mouse(win, NSEventTypeLeftMouseDown, t.dx, t.dy + 44);
                 for (int k = 1; k <= 6; k++) mouse(win, NSEventTypeLeftMouseDragged, t.dx, t.dy + 44 + dir * 10 * k);
                 mouse(win, NSEventTypeLeftMouseUp, t.dx, t.dy + 44 + dir * 60);
@@ -739,13 +906,13 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
                 ParameterInfo pi;
                 int steps = pl->e->getParameterInfo(pl->ctrl, t.dp, &pi) == kResultOk && pi.id == (uint32_t)t.dp ? pi.stepCount : -1;
                 double want = fmin(1, fmax(0, drag_from - dir * (steps > 0 ? 1.0 / steps : 0.01)));
-                fh = (fake_handler_t){ &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+                fh = FH_NEW;
                 scroll(win, 0, -dir, t.dx, t.dy + 44);
                 wheel_line = fh.value;
                 CHECK(fh.begins == 1 && fh.edits == 1 && fh.ends == 1 && fh.id == (uint32_t)t.dp && fabs(wheel_line - want) < 1e-6,
                       "editor (Cocoa): a wheel notch on parameter %d (at %g, %d steps) gave %d begin / %d perform / %d end "
                       "on %u = %g (want 1/1/1 = %g)", t.dp, drag_from, steps, fh.begins, fh.edits, fh.ends, fh.id, wheel_line, want);
-                fh = (fake_handler_t){ &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+                fh = FH_NEW;
                 scroll(win, 1, -dir * 6, t.dx, t.dy + 44);
                 int early = fh.edits;
                 scroll(win, 1, -dir * 6, t.dx, t.dy + 44);
@@ -754,6 +921,16 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
                       "editor (Cocoa): 6 + 6 trackpad points on parameter %d gave %d edits after the first 6 and then %d "
                       "begin / %d perform / %d end = %g (want 0, then 1/1/1 = %g)", t.dp, early, fh.begins, fh.edits,
                       fh.ends, wheel_px, want);
+                turns(2);
+            }
+            /* The XYPad: a press, two drags (the second out of the pad) and the release, as MPC writes them */
+            for (int i = 0; i < nxy; i++) {
+                const xy_target_t *xt = &xts[i];
+                fh = FH_NEW;
+                mouse(win, NSEventTypeLeftMouseDown, xt->pt[0][0], xt->pt[0][1] + 44);
+                for (int k = 1; k < 3; k++) mouse(win, NSEventTypeLeftMouseDragged, xt->pt[k][0], xt->pt[k][1] + 44);
+                mouse(win, NSEventTypeLeftMouseUp, xt->pt[2][0], xt->pt[2][1] + 44);
+                xy_whole += xy_check("editor (Cocoa)", "a press, two drags and a release", &fh, xt, 1);
                 turns(2);
             }
         }
@@ -783,7 +960,7 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
             turns(2);
         }
         if (t.p >= 0) {   /* the page's tab, then the button: one whole edit, through the host */
-            fh = (fake_handler_t){ &fh_vtbl, 0, 0, 0, 0xFFFFFFFFu, -1 };
+            fh = FH_NEW;
             click(win, (t.tab + 0.5) * r.right / t.tabs * k, 22 * k);
             click(win, t.x * k, (t.y + 44) * k);
             int ok = fh.begins == 1 && fh.edits == 1 && fh.ends == 1 && fh.id == (uint32_t)t.p && fabs(fh.value - t.want) < 1e-6;
@@ -800,7 +977,13 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
             }
         }
         turns(2);
+        int mid_touch = !rounds && last_xy && child;   /* the view removed mid-touch: the touch ends as at a release */
+        if (mid_touch) {
+            fh = FH_NEW;
+            mouse(win, NSEventTypeLeftMouseDown, last_xy->pt[0][0], last_xy->pt[0][1] + 44);
+        }
         CHECK(v->removed(view) == kResultOk, "editor (Cocoa): removed");
+        if (mid_touch) xy_closed = xy_check("editor (Cocoa)", "a press and then removed()", &fh, last_xy, 0);
         CHECK(content.subviews.count == 0, "editor (Cocoa): its view outlived removed() in round %d", rounds + 1);
         CHECK(v->release(view) == 0, "editor (Cocoa): view still referenced after release in round %d", rounds + 1);
         [win setContentSize:NSMakeSize(r.right, r.bottom)];   /* a new view opens at the skin's size */
@@ -818,6 +1001,10 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
     else printf(", no knob on page 1");
     printf(", resized to 3/4 in %d rounds (%ldx%ld: %ld pixels off; back at full size: %ld)", resized, small_w, small_h,
            small_off, big_off);
+    for (int i = 0; i < nxy; i++) printf("%s%d", i ? "/" : ", the XYPads with Down ", xts[i].down);
+    if (nxy) printf(" wrote MPC's order for a press, drags and release in %d of %d, and %s for a press and removed() on %d",
+                    xy_whole, nxy, xy_closed > 0 ? "did" : "did NOT", last_xy->down);
+    else printf(", no XYPad on page 1");
     if (t.p >= 0) printf(", a click on page %d reached the host in %d of %d rounds and set parameter %d to %g\n", t.tab + 1,
                          clicked, rounds, t.p, click_set);
     else printf(", no radio button to click\n");

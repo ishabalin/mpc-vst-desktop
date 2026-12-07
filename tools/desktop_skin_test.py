@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Tests for tools/desktop_skin.py's bindings: plain `Parameter N`, `ResetOnGestureEnd/Parameter N` (a pulse) and a
-component's own `Down` handle on its Mouse Down action.
+component's own `Down` handle on its Mouse Down action; and the `xy` item an XYPad becomes.
 
     tools/desktop_skin_test.py [<skin folder> ...]
 
 The cases below build small TUI.json pages in the shapes Revoke's patched skin uses (Revoke docs/PARAMS.md, "The
 patched skin"). Each <skin folder> given (gen_vst.py's `build/skin/<vendor> - VST - <name>`, patched if the port patches
 it; Revoke's is `build/skin/310 Labs - VST - Revoke` after its build.sh) is converted too, and must leave no handle
-unbound: each touch-down on a ResetOnGestureEnd handle becomes one pulse hit, and an XYPad gets no hit.
+unbound: each touch-down on a ResetOnGestureEnd handle becomes one pulse hit, and each XYPad one `xy` item (no hit) with
+its Down, X and Y.
 """
 import json
 import os
@@ -74,8 +75,12 @@ def convert(tui):
         return read(os.path.join(out, "desktop.skin")).splitlines(), unresolved
 
 
+def items(lines, kind):
+    return [dict(f.split("=", 1) for f in l.split("\t")[1:]) for l in lines if l.startswith(kind + "\t")]
+
+
 def hits(lines):
-    return [dict(f.split("=", 1) for f in l.split("\t")[1:]) for l in lines if l.startswith("hit\t")]
+    return items(lines, "hit")
 
 
 class Remap(unittest.TestCase):
@@ -107,12 +112,29 @@ class Convert(unittest.TestCase):
         self.assertEqual([(h["param"], h["mode"]) for h in hits(lines)], [("27", "pulse")])
         self.assertEqual(unresolved, [])
 
-    def test_lever_binds_down_x_y_but_gets_no_hit(self):
+    def test_lever_is_an_xy_item(self):
         remap = [("Data", "Parameter 39"), ("Down", "ResetOnGestureEnd/Parameter 39"),
                  ("X", "ResetOnGestureEnd/Parameter 40"), ("Y", "ResetOnGestureEnd/Parameter 41"),
                  ("Drawn", "Parameter 42")]
         lines, unresolved = convert(page({"L": LEVER}, [placed("L", remap, "1095 239 70 240")]))
-        self.assertEqual(hits(lines), [])   # the XYPad item's press writes Down, X and Y together
+        self.assertEqual(hits(lines), [])   # the xy item's press writes Down, X and Y together
+        self.assertEqual(items(lines, "xy"), [{"x": "1095", "y": "239", "w": "70", "h": "240", "src": "puck.png",
+                                               "param": "39", "px": "40", "py": "41", "reset": "dxy"}])
+        kinds = [l.split("\t")[0] for l in lines if l.split("\t")[0] in ("img", "film", "xy")]
+        self.assertEqual(kinds[-1], "xy")   # the puck over the FilmStrip (an img until M1.D3), in the definition's order
+        self.assertEqual(unresolved, [])
+
+    def test_xy_without_down_or_reset(self):
+        """Probe 9's XY C shape (X and Y not reset), and a pad with no Mouse Down action at all."""
+        pad = sub("XYPad", {"xPositionHandle": "X", "yPositionHandle": "Y", "image": "puck.png"}, "5 6 100 50")
+        plain = {"actions": [mouse_down("Down")], "componentsData": [pad]}
+        bare = {"actions": [], "componentsData": [pad]}
+        lines, unresolved = convert(page({"C": plain, "N": bare}, [
+            placed("C", [("Down", "ResetOnGestureEnd/Parameter 9"), ("X", "Parameter 10"), ("Y", "Parameter 11")]),
+            placed("N", [("X", "Parameter 12"), ("Y", "Parameter 13")], "200 20 80 80")]))
+        self.assertEqual([(x["x"], x["y"], x["param"], x["px"], x["py"], x["reset"]) for x in items(lines, "xy")],
+                         [("15", "26", "9", "10", "11", "d"), ("205", "26", "-1", "12", "13", "")])
+        self.assertEqual(hits(lines), [])
         self.assertEqual(unresolved, [])
 
     def test_down_handle_picks_the_parameter(self):
@@ -141,7 +163,8 @@ class Convert(unittest.TestCase):
 
 
 class GivenSkins(unittest.TestCase):
-    """Each skin folder on the command line: every binding resolved, pulses where MPC pulses, nothing on an XYPad."""
+    """Each skin folder on the command line: every binding resolved, pulses where MPC pulses, an xy item for each XYPad
+    and no hit on one."""
 
     def test_skins(self):
         if not SKINS:
@@ -168,8 +191,12 @@ class GivenSkins(unittest.TestCase):
                         geo = dict(zip("xywh", (str(v) for v in desktop_skin.rect(c["bounds"]))))
                         down = [a.get("handleName") or "Data" for a in d.get("actions", [])
                                 if (a["onAction"], a["handler"]) == ("Mouse Down", "Toggle Switch")]
-                        if any(s["componentData"]["type"] == "XYPad" for s in d["componentsData"]):
-                            pads.append(geo)
+                        xy = [s for s in d["componentsData"] if s["componentData"]["type"] == "XYPad"]
+                        if xy:
+                            dd = xy[0]["componentData"]["data"]
+                            pads.append(dict(geo, param=str(params[down[0]]) if down else "-1",
+                                             px=str(params.get(dd.get("xPositionHandle"), -1)),
+                                             py=str(params.get(dd.get("yPositionHandle"), -1))))
                         elif down and down[0] in reset and not d.get("ignoreMousePresses"):
                             pulses.append(dict(geo, param=str(params[down[0]])))
                 want = sorted(tuple(sorted(p.items())) for p in pulses)
@@ -178,6 +205,9 @@ class GivenSkins(unittest.TestCase):
                 self.assertEqual(have, want)
                 for p in pads:
                     self.assertFalse([h for h in got if all(h[k] == p[k] for k in "xywh")], "a hit on an XYPad")
+                keys = ("x", "y", "w", "h", "param", "px", "py")
+                xys = items(read(os.path.join(out, "desktop.skin")).splitlines(), "xy")
+                self.assertEqual(sorted(tuple(x[k] for k in keys) for x in xys), sorted(tuple(p[k] for k in keys) for p in pads))
                 print("\n%s: %d pages, %d ResetOnGestureEnd bindings, %d pulse hits, %d XYPads, all bound"
                       % (os.path.basename(skin), tabs, n_res, len(have), len(pads)), file=sys.stderr)
 

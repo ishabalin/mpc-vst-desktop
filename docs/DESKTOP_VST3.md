@@ -164,9 +164,11 @@ the new size at once); `--shots` draws as on Linux.
   A component's handle remapping may bind a handle to `ResetOnGestureEnd/Parameter N` as well as `Parameter N`: MPC
   writes that parameter back to 0 when the touch ends. A `Mouse Down → Toggle Switch` on such a handle becomes a `pulse`
   touch area. The action's own handle picks the parameter (an XYPad's `Down`), and `Data` is used when it names none
-  (2026-12-07, offline, on Revoke's patched skin: 22 pulse buttons, Down/X/Y on its two XYPads). A component with an
-  `XYPad` gets no touch area yet, and its X/Y and puck aren't drawn. A handle that a component uses but whose remap
-  leaves unbound, or a remap value the converter can't read, is printed as a warning. `tools/desktop_skin_test.py
+  (2026-12-07, offline, on Revoke's patched skin: 22 pulse buttons, Down/X/Y on its two XYPads). An `XYPad` becomes an
+  `xy` item, in its place among the component's pictures: its puck image is drawn at X/Y, and it takes the touch (no
+  other touch area is made for its component). It carries the Down parameter (from the component's `Mouse Down →
+  Toggle Switch`, if any), X's and Y's, and which of them are on `ResetOnGestureEnd` (2026-12-07). A handle that a
+  component uses but whose remap leaves unbound, or a remap value the converter can't read, is printed as a warning. `tools/desktop_skin_test.py
   [<skin folder> ...]` tests these bindings, and checks each skin folder given for unbound handles.
 - **Pages.** MPC puts page tabs on its function keys; here a strip above the page holds them. The window is the page
   (1280 x 628) plus the 44 px strip, and resizes keeping that shape.
@@ -175,6 +177,18 @@ the new size at once); `--shots` draws as on Linux.
   - toggles flip
   - momentary buttons are held while pressed
   - a pulse (`ResetOnGestureEnd`) writes 1, then 0, at the press, as one edit; the wheel leaves it alone
+  - an XYPad is driven as MPC drives one, in the order Revoke's probe 9 logged on an MPC One G2 (its XY B: Down, X and
+    Y all on `ResetOnGestureEnd`; Revoke `test/fixtures/revoke-probe9.log`):
+    - the press writes X, then Y, then the Down pulse (1, then 0); a Down not on `ResetOnGestureEnd` flips instead;
+    - a drag writes the axes that change. Off the pad they clamp to 0 or 1, and the gesture goes on;
+    - the release writes X and Y as 0 (each one on `ResetOnGestureEnd`).
+
+    X and Y are each one edit from the press to the release, and Down is one edit at the press. Values are the puck's
+    centre in whole skin pixels, over the pad less the puck's size, with Y up from the bottom: probe 9's pad gave 190 steps
+    on 230 px with a 40 px puck. Both axes are written 0 at the release, even one already at 0. MPC writes only values
+    that change, but on the device Revoke also reads the touchscreen for the finger's lift (Revoke ADR 0002); here the
+    release is all the plugin gets. A view removed mid-touch ends the touch as a release does. The wheel leaves an XYPad
+    alone (2026-12-07, offline; in a DAW: Revoke M1.D4)
   - knobs and sliders drag vertically (300 px for the whole range, in steps for stepped parameters)
   - the wheel nudges a control: a step per notch for a stepped parameter, 1 % otherwise. On macOS a mouse wheel's notch
     is a line; a trackpad's or Magic Mouse's points add up, 10 to a notch. Momentum after the fingers lift is ignored, and
@@ -214,6 +228,10 @@ the new size at once); `--shots` draws as on Linux.
   - a fake host frame supplies an `IRunLoop`
   - the test clicks a page tab, then a list option on that page
   - the click must reach the host as one `beginEdit`/`performEdit`/`endEdit`, and the value must move once `process()` runs
+  - on each XYPad on page 1 with Down, X and Y on `ResetOnGestureEnd` (the puck's size is read from its PNG): a press,
+    a drag straight up, a drag 40 px out of the pad up and left, and the release there. The host must see exactly the
+    calls MPC's order gives (above, under **Mouse**), in order. Then a press on the last pad and `removed()`, which must
+    end the touch as a release does
   - `removed()` must unregister from the run loop and destroy the window
 - on macOS, the editor in an `NSWindow` out of sight (fully transparent, behind every other window, letting the real mouse
   through; the test is built as Objective-C with `HOST_COCOA`), 20 times over: `attached()` to the window's content view
@@ -232,7 +250,9 @@ the new size at once); `--shots` draws as on Linux.
   content, then `onSize`): the child view must take the new size and the click, at 3/4 of the skin's coordinates, must
   land all the same. In the second round the view must show page 1 at the new size with no timer tick in between
   (1920 x 1008 at backing scale 2 for RMXXXL: identical to the snapshot at 1.5 on 2026-12-06; without the redraw in
-  `onSize` 49 % of the pixels differ), and again after growing back to full size. `removed()` must take the child view away. Not covered: `acceptsFirstMouse:` (the test window never
+  `onSize` 49 % of the pixels differ), and again after growing back to full size. The first round also drives each XYPad on page 1 as the X11 test does,
+  with the same calls required, and ends it with a press on the last pad and `removed()` (Revoke's Lever and Roll strip,
+  both on macOS and in the Linux container, 2026-12-07). `removed()` must take the child view away. Not covered: `acceptsFirstMouse:` (the test window never
   becomes key and the app never activates, so AppKit delivers the first click either way), natural scrolling, and trackpad
   momentum (`sendEvent:` drops momentum events that follow no real gesture); those are DAW checks
 

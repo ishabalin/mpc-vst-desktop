@@ -32,12 +32,14 @@
 #define MAX_TABS 32
 #define DRAG_PX 300.0     /* a vertical drag across this many skin pixels covers a knob's whole range */
 
-enum { IT_IMG, IT_FILM, IT_BTN, IT_LABEL, IT_HIT };
+enum { IT_IMG, IT_FILM, IT_BTN, IT_LABEL, IT_HIT, IT_XY };   /* IT_XY: an XYPad, drawn and touched */
 enum { HIT_RADIO, HIT_TOGGLE, HIT_DRAG, HIT_PULSE };
+enum { XY_RESET_D = 1, XY_RESET_X = 2, XY_RESET_Y = 4 };   /* an XYPad's handles bound on ResetOnGestureEnd */
 
 typedef struct { int p, i; } cond_t;
 typedef struct {
     int kind, tab, x, y, w, h, param, img, img2, frames, id, n, mode, just, upper, style;
+    int px, py, reset;   /* IT_XY: X's and Y's parameters (param is its Down), and XY_RESET_* */
     double size;
     uint32_t colour;
     char *text;
@@ -144,7 +146,7 @@ static skin_t *skin_load(void) {
             continue;
         }
         int kind = !strcmp(fl[0], "img") ? IT_IMG : !strcmp(fl[0], "film") ? IT_FILM : !strcmp(fl[0], "btn") ? IT_BTN
-                 : !strcmp(fl[0], "label") ? IT_LABEL : !strcmp(fl[0], "hit") ? IT_HIT : -1;
+                 : !strcmp(fl[0], "label") ? IT_LABEL : !strcmp(fl[0], "hit") ? IT_HIT : !strcmp(fl[0], "xy") ? IT_XY : -1;
         if (kind < 0 || tab < 0 || s->nitems == MAX_ITEMS) continue;
         item_t *it = &s->items[s->nitems++];
         it->kind = kind; it->tab = tab;
@@ -152,7 +154,13 @@ static skin_t *skin_load(void) {
         it->w = atoi(field(fl, nf, "w")); it->h = atoi(field(fl, nf, "h"));
         it->param = *field(fl, nf, "param") ? atoi(field(fl, nf, "param")) : -1;
         it->img = it->img2 = -1;
-        if (kind == IT_IMG || kind == IT_FILM) it->img = skin_image(s, dir, field(fl, nf, "src"));
+        if (kind == IT_IMG || kind == IT_FILM || kind == IT_XY) it->img = skin_image(s, dir, field(fl, nf, "src"));
+        if (kind == IT_XY) {
+            const char *px = field(fl, nf, "px"), *py = field(fl, nf, "py"), *r = field(fl, nf, "reset");
+            it->px = *px ? atoi(px) : -1;
+            it->py = *py ? atoi(py) : -1;
+            it->reset = (strchr(r, 'd') ? XY_RESET_D : 0) | (strchr(r, 'x') ? XY_RESET_X : 0) | (strchr(r, 'y') ? XY_RESET_Y : 0);
+        }
         if (kind == IT_BTN) { it->img = skin_image(s, dir, field(fl, nf, "on")); it->img2 = skin_image(s, dir, field(fl, nf, "off")); }
         it->frames = atoi(field(fl, nf, "frames"));
         it->id = atoi(field(fl, nf, "id"));
@@ -212,6 +220,23 @@ static void ed_text(v3_t *w, const item_t *it, char *buf, size_t len) {
     else if (it->param >= 0 && it->param < NPARAMS && !popup_is(it->param)) value_text(w, (uint32_t)it->param, get_norm(w, it->param), buf, len);
     else buf[0] = 0;
     if (it->upper) for (char *c = buf; *c; c++) *c = (char)toupper((unsigned char)*c);
+}
+
+/* An XYPad reports its puck's centre: X and Y span the pad less half the puck on each side, in whole pixels, Y up from
+ * the bottom (Revoke's probe 9 on an MPC One G2: 190 of 230 px with a 40 px puck, values in steps of 1/190). */
+static void xy_puck(const skin_t *s, const item_t *it, int *pw, int *ph) {
+    cairo_surface_t *im = it->img >= 0 ? s->img[it->img] : NULL;
+    *pw = im ? cairo_image_surface_get_width(im) : 0;
+    *ph = im ? cairo_image_surface_get_height(im) : 0;
+    if (*pw > it->w) *pw = it->w;
+    if (*ph > it->h) *ph = it->h;
+}
+static void xy_at(const skin_t *s, const item_t *it, double px, double py, double *x, double *y) {   /* page pixels */
+    int pw, ph;
+    xy_puck(s, it, &pw, &ph);
+    int rx = it->w - pw, ry = it->h - ph;
+    *x = rx > 0 ? clamp01(round(px - it->x - pw / 2.0) / rx) : 0;
+    *y = ry > 0 ? clamp01(round(it->y + it->h - ph / 2.0 - py) / ry) : 0;
 }
 
 /* ---- drawing ------------------------------------------------------------------------------------------------------- */
@@ -350,6 +375,12 @@ static void draw_page(skin_t *s, v3_t *w, cairo_t *cr, int tab) {
         } else if (it->kind == IT_LABEL) {
             ed_text(w, it, text, sizeof text);
             draw_text(s, cr, it, text, LABEL_PAD);
+        } else if (it->kind == IT_XY && it->img >= 0 && s->img[it->img]) {   /* the puck at X/Y */
+            int pw, ph;
+            xy_puck(s, it, &pw, &ph);
+            double cx = it->x + pw / 2.0 + clamp01(ed_norm(w, it->px)) * (it->w - pw);
+            double cy = it->y + it->h - ph / 2.0 - clamp01(ed_norm(w, it->py)) * (it->h - ph);
+            draw_image(cr, s->img[it->img], cx - pw / 2.0, cy - ph / 2.0, pw, ph, 0, cairo_image_surface_get_height(s->img[it->img]));
         }
     }
     cairo_restore(cr);
@@ -366,6 +397,9 @@ static uint64_t page_hash(skin_t *s, v3_t *w, int tab) {
         if (it->kind == IT_LABEL) {
             ed_text(w, it, text, sizeof text);
             for (const char *c = text; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ull;
+        } else if (it->kind == IT_XY) {
+            h = (h ^ (uint64_t)llround(ed_norm(w, it->px) * 1e6)) * 1099511628211ull;
+            h = (h ^ (uint64_t)llround(ed_norm(w, it->py) * 1e6)) * 1099511628211ull;
         } else {
             uint64_t v = (uint64_t)llround(ed_norm(w, it->param) * 1e6);
             h = (h ^ v) * 1099511628211ull;
@@ -395,6 +429,8 @@ typedef struct mpc_view {
     int dirty;
     int drag_param, drag_steps, press_param;
     double drag_start_v, drag_y, drag_v;
+    const item_t *xy;      /* the XYPad being touched (NULL: none), and the X and Y it last wrote */
+    double xy_x, xy_y;
 } view_t;
 
 #define VIEW(ptr, member) ((view_t *)((char *)(ptr) - offsetof(view_t, member)))
@@ -436,7 +472,7 @@ static void redraw(view_t *v) {
 static const item_t *hit_at(view_t *v, double px, double py) {
     for (int i = v->skin->nitems - 1; i >= 0; i--) {
         const item_t *it = &v->skin->items[i];
-        if (it->tab != v->tab || it->kind != IT_HIT) continue;
+        if (it->tab != v->tab || (it->kind != IT_HIT && it->kind != IT_XY)) continue;
         if (px < it->x || py < it->y || px >= it->x + it->w || py >= it->y + it->h) continue;
         if (ed_shown(v->w, it)) return it;
     }
@@ -455,7 +491,40 @@ static void close_popups(view_t *v, int except) {
         if (j != except && popup_is(j) && v->w->open[j] > 0.5) { v->w->open[j] = 0; v->dirty = 1; }
 }
 
+/* An XYPad, as MPC drives one (Revoke's probe 9, XY B: Down on ResetOnGestureEnd, X and Y too):
+ * - the press writes X, then Y, then Down: 1, then 0 (a Toggle Switch on a ResetOnGestureEnd handle); a Down not reset
+ *   flips instead;
+ * - a drag writes the axes that change, clamped to 0-1 when the pointer leaves the pad: the gesture goes on;
+ * - the release writes X and Y as 0 (those on ResetOnGestureEnd), then ends their edits.
+ * X and Y are each one edit from the press to the release, Down one edit at the press. Both axes are written 0 at the
+ * release, even one already at 0: MPC writes only values that change, but the plugin there also reads the touchscreen
+ * itself (Revoke ADR 0002), and here the release is all it gets. */
+static int xy_param(int p) { return p >= 0 && p < NPARAMS; }
+static void xy_press(view_t *v, const item_t *it, double px, double py) {
+    xy_at(v->skin, it, px, py, &v->xy_x, &v->xy_y);
+    v->xy = it;
+    if (xy_param(it->px)) ui_set(v, it->px, v->xy_x, 0);
+    if (xy_param(it->py)) ui_set(v, it->py, v->xy_y, 0);
+    if (!xy_param(it->param)) return;
+    if (it->reset & XY_RESET_D) { ui_set(v, it->param, 1, 0); ui_set(v, it->param, 0, 2); }
+    else ui_set(v, it->param, get_norm(v->w, it->param) > 0.5 ? 0 : 1, 3);
+}
+static void xy_motion(view_t *v, double px, double py) {
+    const item_t *it = v->xy;
+    double x, y;
+    xy_at(v->skin, it, px, py, &x, &y);
+    if (x != v->xy_x && xy_param(it->px)) { v->xy_x = x; ui_set(v, it->px, x, 1); }
+    if (y != v->xy_y && xy_param(it->py)) { v->xy_y = y; ui_set(v, it->py, y, 1); }
+}
+static void xy_release(view_t *v) {
+    const item_t *it = v->xy;
+    v->xy = NULL;
+    if (xy_param(it->px)) ui_set(v, it->px, it->reset & XY_RESET_X ? 0 : v->xy_x, 2);
+    if (xy_param(it->py)) ui_set(v, it->py, it->reset & XY_RESET_Y ? 0 : v->xy_y, 2);
+}
+
 static void press(view_t *v, double px, double py) {
+    if (v->xy) xy_release(v);   /* a press with no release before it (a lost button-up): the last touch ends first */
     if (py < TAB_H) {
         int t = (int)(px / ((double)v->skin->w / v->skin->ntabs));
         if (t >= 0 && t < v->skin->ntabs && t != v->tab) { v->tab = t; close_popups(v, -1); v->dirty = 1; }
@@ -463,6 +532,7 @@ static void press(view_t *v, double px, double py) {
     }
     const item_t *it = hit_at(v, px, py - TAB_H);
     if (!it) { close_popups(v, -1); return; }
+    if (it->kind == IT_XY) { xy_press(v, it, px, py - TAB_H); return; }
     int p = it->param;
     if (p < 0 || p >= NPARAMS) return;
     if (popup_is(p)) {   /* a popup field: its list opens over the page; one at a time */
@@ -501,7 +571,8 @@ static void press(view_t *v, double px, double py) {
     ui_set(v, p, get_norm(v->w, p) > 0.5 ? 0 : 1, 3);
 }
 
-static void motion(view_t *v, double py) {
+static void motion(view_t *v, double px, double py) {
+    if (v->xy) { xy_motion(v, px, py - TAB_H); return; }
     if (v->drag_param < 0) return;
     double val = clamp01(v->drag_start_v + (v->drag_y - py) / DRAG_PX);
     if (v->drag_steps > 0) val = round(val * v->drag_steps) / v->drag_steps;
@@ -511,6 +582,7 @@ static void motion(view_t *v, double py) {
 }
 
 static void unpress(view_t *v) {
+    if (v->xy) xy_release(v);
     if (v->drag_param >= 0) { ui_set(v, v->drag_param, v->drag_v, 2); v->drag_param = -1; }
     if (v->press_param >= 0) { ui_set(v, v->press_param, 0, 2); v->press_param = -1; }
 }
@@ -520,7 +592,7 @@ static void unpress(view_t *v) {
 static void wheel(view_t *v, double px, double py, int n) {
     if (py < TAB_H || !n) return;
     const item_t *it = hit_at(v, px, py - TAB_H);
-    if (!it || it->param < 0 || it->param >= NPARAMS || popup_is(it->param) || it->mode == HIT_PULSE) return;
+    if (!it || it->kind == IT_XY || it->param < 0 || it->param >= NPARAMS || popup_is(it->param) || it->mode == HIT_PULSE) return;
     int p = it->param, steps = param_steps(p);
     if (it->mode != HIT_DRAG && steps == 0) return;
     double step = steps > 0 ? 1.0 / steps : 0.01, val = clamp01(get_norm(v->w, p) + n * step);
@@ -630,7 +702,7 @@ void mpc_ed_mouse(view_t *v, int what, double x, double y) {
     pthread_mutex_lock(&v->lock);
     double s = v->scale > 0 ? v->scale : 1;   /* view points to skin pixels, as the page was last drawn */
     if (what == MPC_ED_DOWN) press(v, x / s, y / s);
-    else if (what == MPC_ED_DRAG) motion(v, y / s);
+    else if (what == MPC_ED_DRAG) motion(v, x / s, y / s);
     else unpress(v);
     pthread_mutex_unlock(&v->lock);
     tick(v);   /* show the edit now, not at the next timer tick */
@@ -664,6 +736,9 @@ static void win_events(view_t *v) { (void)v; (void)press; (void)motion; (void)un
 #endif
 
 static void view_detach(view_t *v) {
+    pthread_mutex_lock(&v->lock);
+    if (v->xy) xy_release(v);   /* closed mid-touch: the touch ends, as at a release (the Lever Returns) */
+    pthread_mutex_unlock(&v->lock);
     win_detach(v);
     close_popups(v, -1);
 }

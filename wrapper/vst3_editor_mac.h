@@ -22,8 +22,9 @@ void mpc_ed_tick(struct mpc_view *v);
 /* The window's backing scale (pixels per point: 2 on Retina, 1 otherwise): the next tick redraws the back buffer at the
  * view's size in points × scale. The editor's sizes and mouse points stay in points. */
 void mpc_ed_backing(struct mpc_view *v, double scale);
-/* The left mouse button: down, dragged, up, at (x, y) in view points from the view's top left (a drag uses only y; up uses
- * neither). The edit goes to the host with performEdit (the main thread is its UI thread) and the view is ticked. */
+/* The left mouse button: down, dragged, up, at (x, y) in view points from the view's top left (a drag uses only y, but
+ * both on an XYPad; up uses neither). The edit goes to the host with performEdit (the main thread is its UI thread) and
+ * the view is ticked. */
 enum { MPC_ED_DOWN, MPC_ED_DRAG, MPC_ED_UP };
 void mpc_ed_mouse(struct mpc_view *v, int what, double x, double y);
 /* The wheel: notches whole steps over the control at (x, y), in view points as above; up (> 0) raises it. One edit, as a
