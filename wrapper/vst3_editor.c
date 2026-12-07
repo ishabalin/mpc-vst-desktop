@@ -145,8 +145,10 @@ static skin_t *skin_load(void) {
             tab = s->ntabs - 1;
             continue;
         }
-        int kind = !strcmp(fl[0], "img") ? IT_IMG : !strcmp(fl[0], "film") ? IT_FILM : !strcmp(fl[0], "btn") ? IT_BTN
-                 : !strcmp(fl[0], "label") ? IT_LABEL : !strcmp(fl[0], "hit") ? IT_HIT : !strcmp(fl[0], "xy") ? IT_XY : -1;
+        /* a lamp (an Indicator) is drawn as a btn is: its on image while the value is option id of n */
+        int kind = !strcmp(fl[0], "img") ? IT_IMG : !strcmp(fl[0], "film") ? IT_FILM
+                 : !strcmp(fl[0], "btn") || !strcmp(fl[0], "lamp") ? IT_BTN : !strcmp(fl[0], "label") ? IT_LABEL
+                 : !strcmp(fl[0], "hit") ? IT_HIT : !strcmp(fl[0], "xy") ? IT_XY : -1;
         if (kind < 0 || tab < 0 || s->nitems == MAX_ITEMS) continue;
         item_t *it = &s->items[s->nitems++];
         it->kind = kind; it->tab = tab;

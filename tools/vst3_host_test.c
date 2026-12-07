@@ -14,7 +14,9 @@
  * survives getState/setState into a second instance; the editor, when built in: createView, the platform type (X11EmbedWindowID
  * on Linux, NSView on macOS), size and its aspect-keeping constraint; with HOST_X11 (Linux) it is opened in a hidden X11
  * window, with HOST_COCOA (macOS, built as Objective-C) in an NSWindow out of sight, 20 times; in either, each XYPad on
- * page 1 is pressed, dragged and released, and the host must see the writes in MPC's order (find_xy). --shots <dir>
+ * page 1 is pressed, dragged and released, and the host must see the writes in MPC's order (find_xy); with either, the
+ * pictures on page 1 the plugin sets itself must be drawn anew when a MIDI note makes it set them (test_pushed; in the
+ * Cocoa window also live, in their bounds). --shots <dir>
  * renders every skin page as the editor would draw it now (after the audio and MIDI tests, so readouts show something) to
  * <dir>/page<N>.png. Exit status 0 = all passed. */
 #include "vst3_abi.h"
@@ -691,6 +693,151 @@ static void test_window(plug_t *pl, const char *so_path) {
 
 typedef int (*snap_fn)(void *component, int tab, double scale, const char *png);   /* mpc_vst3_snapshot */
 
+#if defined(HOST_X11) || defined(HOST_COCOA)   /* skin_file(), skin_field() */
+#include <unistd.h>
+/* ---- a picture the plugin sets itself ----
+ * Page 1's film, btn and lamp items that are always shown and whose parameter no touch area or XYPad on the page writes:
+ * values only the plugin changes (Revoke's Lever Drawn frame, its Selected and Roll zone lamps). push_find() plays MIDI
+ * notes one at a time from a given one (a note-on, then a few blocks; a note-off when nothing moved) until the engine
+ * changes one of those parameters by itself and process() reports it to the host (outputParameterChanges: the wrapper's
+ * push, from mpc_engine_changed); the note is left held, and push_end() lets it go and marks the parameter done. Then
+ * the search goes on from the next note, for the parameters not done yet (Revoke: note 36 Pulls the Lever, which sets
+ * Lever Drawn; note 50 picks the Release type ECHO, which sets Selected Release). The pictures of each parameter found
+ * must change: in the snapshot (test_pushed) and in the open view (test_cocoa). */
+#define MAX_PUSH 64
+#define PUSH_BLOCKS 4
+typedef struct {
+    int n, p[MAX_PUSH];       /* the items' parameters */
+    unsigned char done[MAX_PUSH];   /* the item's parameter was found already */
+    int note, param;          /* found: the note held, the parameter it changed (-1: none yet) */
+    double from, to;
+    int x0, y0, x1, y1;       /* the pictures of that parameter: their bounds, in skin pixels */
+    int ix0[MAX_PUSH], iy0[MAX_PUSH], ix1[MAX_PUSH], iy1[MAX_PUSH];
+} push_t;
+static int push_items(const char *so_path, push_t *t) {
+    char path[1024], line[4096];
+    static unsigned char written[4096];
+    int tabs = 0;
+    memset(t, 0, sizeof *t);
+    memset(written, 0, sizeof written);
+    t->note = t->param = -1;
+    skin_file(so_path, "desktop.skin", path, sizeof path);
+    for (int pass = 0; pass < 2; pass++) {   /* first what the page writes, then the pictures of the rest */
+        FILE *sk = fopen(path, "r");
+        tabs = 0;
+        while (sk && fgets(line, sizeof line, sk)) {
+            if (!strncmp(line, "tab\t", 4)) tabs++;
+            if (tabs != 1) continue;
+            int p = atoi(skin_field(line, "param"));
+            if (!pass) {
+                const char *keys[3] = { "param", "px", "py" };
+                for (int k = 0; k < (strncmp(line, "xy\t", 3) ? 1 : 3); k++) {
+                    int q = atoi(skin_field(line, keys[k]));
+                    if ((!strncmp(line, "hit\t", 4) || !strncmp(line, "xy\t", 3)) && q >= 0 && q < 4096) written[q] = 1;
+                }
+                continue;
+            }
+            if ((strncmp(line, "film\t", 5) && strncmp(line, "btn\t", 4) && strncmp(line, "lamp\t", 5))
+                || strstr(line, "\tif=") || p < 0 || p >= 4096 || written[p] || t->n == MAX_PUSH) continue;
+            int x = atoi(skin_field(line, "x")), y = atoi(skin_field(line, "y"));
+            t->ix0[t->n] = x; t->iy0[t->n] = y;
+            t->ix1[t->n] = x + atoi(skin_field(line, "w")); t->iy1[t->n] = y + atoi(skin_field(line, "h"));
+            t->p[t->n++] = p;
+        }
+        if (sk) fclose(sk);
+    }
+    return t->n;
+}
+static void push_note(plug_t *pl, int type, int note, int blocks, changes_t *out) {   /* the event, then blocks of 128 */
+    events_t ev = { &ev_vtbl, 0, {{0}} };
+    Event e;
+    memset(&e, 0, sizeof e);
+    e.type = type;
+    if (type == kNoteOnEvent) { e.noteOn.pitch = (int16_t)note; e.noteOn.velocity = 0.8f; e.noteOn.noteId = -1; }
+    else { e.noteOff.pitch = (int16_t)note; e.noteOff.noteId = -1; }
+    ev.e[ev.n++] = e;
+    for (int b = 0; b < blocks; b++) {
+        float buf[4][128] = {{0}};
+        changes_t pc;
+        changes_init(&pc);
+        if (out) changes_init(&out[b]);
+        run(pl, buf[0], buf[1], buf[2], buf[3], 128, &pc, b ? NULL : &ev, out ? &out[b] : NULL);
+    }
+}
+static int push_find(plug_t *pl, push_t *t, int first) {   /* from note first; processing must be set up */
+    double was[MAX_PUSH];
+    for (int i = 0; i < t->n; i++) was[i] = pl->e->getParamNormalized(pl->ctrl, (uint32_t)t->p[i]);
+    t->note = t->param = -1;
+    for (int note = first; note < 128; note++) {
+        changes_t out[PUSH_BLOCKS];
+        push_note(pl, kNoteOnEvent, note, PUSH_BLOCKS, out);
+        for (int b = 0; b < PUSH_BLOCKS; b++)
+            for (int q = 0; q < out[b].n; q++)
+                for (int i = 0; i < t->n; i++) {
+                    double now = pl->e->getParamNormalized(pl->ctrl, (uint32_t)t->p[i]);
+                    if (t->done[i] || out[b].q[q].id != (uint32_t)t->p[i] || fabs(now - was[i]) < 1e-9) continue;
+                    t->note = note; t->param = t->p[i]; t->from = was[i]; t->to = now;
+                    t->x0 = t->y0 = 1 << 30; t->x1 = t->y1 = -(1 << 30);
+                    for (int k = 0; k < t->n; k++) {
+                        if (t->p[k] != t->param) continue;
+                        if (t->ix0[k] < t->x0) t->x0 = t->ix0[k];
+                        if (t->iy0[k] < t->y0) t->y0 = t->iy0[k];
+                        if (t->ix1[k] > t->x1) t->x1 = t->ix1[k];
+                        if (t->iy1[k] > t->y1) t->y1 = t->iy1[k];
+                    }
+                    return 1;
+                }
+        push_note(pl, kNoteOffEvent, note, PUSH_BLOCKS, NULL);
+    }
+    return 0;
+}
+static void push_end(plug_t *pl, push_t *t) {   /* the note off, then 0.2 s for the plugin to settle */
+    if (t->note >= 0) push_note(pl, kNoteOffEvent, t->note, 64, NULL);
+    for (int i = 0; i < t->n; i++) t->done[i] |= t->p[i] == t->param;
+}
+static int same_file(const char *a, const char *b) {   /* 1 if both read and are byte for byte the same */
+    FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb");
+    int same = fa && fb;
+    while (same) {
+        int ca = fgetc(fa), cb = fgetc(fb);
+        if (ca != cb) same = 0;
+        if (ca == EOF || cb == EOF) break;
+    }
+    if (fa) fclose(fa);
+    if (fb) fclose(fb);
+    return same;
+}
+
+/* The snapshot (mpc_vst3_snapshot: the editor's drawing) of page 1 must change when the plugin sets one of its pictures'
+ * values by itself, and is reported back to as it was once the note is let go. */
+static void test_pushed(plug_t *pl, void *so, const char *so_path) {
+    snap_fn snap = (snap_fn)dlsym(so, "mpc_vst3_snapshot");
+    push_t t;
+    if (!snap || !push_items(so_path, &t)) { printf("pushed pictures: none on page 1\n"); return; }
+    if (!setup(pl, 44100)) { CHECK(0, "pushed pictures: setup"); return; }
+    char a[1024], b[1024], c[1024];
+    const char *tmp = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
+    snprintf(a, sizeof a, "%s/vst3_host_test_push_%d_a.png", tmp, (int)getpid());
+    snprintf(b, sizeof b, "%s/vst3_host_test_push_%d_b.png", tmp, (int)getpid());
+    snprintf(c, sizeof c, "%s/vst3_host_test_push_%d_c.png", tmp, (int)getpid());
+    push_note(pl, kNoteOffEvent, 0, PUSH_BLOCKS, NULL);   /* a few blocks first, so readouts show what they will */
+    int found = 0;
+    for (int first = 0; snap(pl->comp, 0, 1, a) && push_find(pl, &t, first); first = t.note + 1, found++) {
+        int changed = snap(pl->comp, 0, 1, b) && !same_file(a, b);
+        push_end(pl, &t);
+        int back = snap(pl->comp, 0, 1, c) && same_file(a, c);
+        CHECK(changed, "pushed pictures: note %d made the plugin set parameter %d from %g to %g and report it, but page 1 "
+              "is drawn the same (its pictures at %d,%d-%d,%d)", t.note, t.param, t.from, t.to, t.x0, t.y0, t.x1, t.y1);
+        if (changed) printf("pushed pictures: note %d made the plugin set parameter %d from %g to %g, and page 1 is drawn "
+                            "anew%s\n", t.note, t.param, t.from, t.to, back ? " (and as before once the note was let go)" : "");
+    }
+    printf("pushed pictures: %d on page 1, %d of their parameters set by the plugin from a MIDI note%s\n", t.n, found,
+           found ? "" : " (not tried)");
+    remove(a); remove(b); remove(c);
+    teardown(pl);
+}
+#endif
+
 #ifdef HOST_COCOA
 /* The editor in a Cocoa window, as a DAW embeds it, but out of sight: the window is fully transparent, behind every other
  * one, and lets the real mouse through (the app has no Dock icon and never becomes active). It must be ordered in all the
@@ -751,6 +898,20 @@ static long differ(NSBitmapImageRep *a, NSBitmapImageRep *b) {   /* pixels that 
     for (NSInteger y = 0; y < a.pixelsHigh; y++) {
         const uint32_t *pa = (const uint32_t *)(a.bitmapData + y * a.bytesPerRow), *pb = (const uint32_t *)(b.bitmapData + y * b.bytesPerRow);
         for (NSInteger x = 0; x < a.pixelsWide; x++) n += pa[x] != pb[x];
+    }
+    return n;
+}
+/* pixels that differ within a picture's bounds (skin pixels, below the tab strip) on a view at full size, k pixels per
+ * skin pixel; -1 if the images can't be compared */
+static long differ_in(NSBitmapImageRep *a, NSBitmapImageRep *b, double k, int x0, int y0, int x1, int y1) {
+    if (a.pixelsWide != b.pixelsWide || a.pixelsHigh != b.pixelsHigh || a.bytesPerRow != b.bytesPerRow || a.bitsPerPixel != 32)
+        return -1;
+    long n = 0;
+    NSInteger r0 = (NSInteger)floor((y0 + 44) * k), r1 = (NSInteger)ceil((y1 + 44) * k);
+    NSInteger c0 = (NSInteger)floor(x0 * k), c1 = (NSInteger)ceil(x1 * k);
+    for (NSInteger y = r0 < 0 ? 0 : r0; y < r1 && y < a.pixelsHigh; y++) {
+        const uint32_t *pa = (const uint32_t *)(a.bitmapData + y * a.bytesPerRow), *pb = (const uint32_t *)(b.bitmapData + y * b.bytesPerRow);
+        for (NSInteger x = c0 < 0 ? 0 : c0; x < c1 && x < a.pixelsWide; x++) n += pa[x] != pb[x];
     }
     return n;
 }
@@ -829,6 +990,8 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
     int nxy = find_xy(so_path, xts), xy_whole = 0, xy_closed = -1;
     const xy_target_t *last_xy = nxy ? &xts[nxy - 1] : NULL;   /* removed() mid-touch: on the last (Revoke's Lever) */
     double radio_was = t.p >= 0 ? pl->e->getParamNormalized(pl->ctrl, (uint32_t)t.p) : 0;   /* restored after the click */
+    push_t pushed;   /* the pictures the plugin sets itself (test_pushed) */
+    int npushed = push_items(so_path, &pushed), push_found = 0, push_shown = 0, push_ms = 0, push_back = 0;
     fake_handler_t fh = FH_NEW;
     pl->e->setComponentHandler(pl->ctrl, (IComponentHandler *)&fh);
     int rounds = 0, follow_ms = -1, clicked = 0, dragged = -1, snap_largest = -1, resized = 0;
@@ -883,6 +1046,35 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
                       "return to the first page's pixels", t.vp);
                 teardown(pl);
             } else CHECK(t.vp < 0, "editor (Cocoa): setup");
+            /* A picture the plugin sets itself: a note held makes the plugin set its value and report it (push_find).
+             * Within a few ticks the view must redraw it, in its own bounds; once the note is let go and the value is
+             * back, so must the picture be. */
+            if (npushed && setup(pl, 44100)) {
+                for (int first = 0; ; first = pushed.note + 1) {
+                    NSBitmapImageRep *before = grab(child);
+                    if (!push_find(pl, &pushed, first)) break;
+                    push_found++;
+                    long d = 0;
+                    int ms = 0;
+                    for (; ms < 500 && !d; ms += 10) {
+                        turns(1);
+                        d = differ_in(before, grab(child), backing, pushed.x0, pushed.y0, pushed.x1, pushed.y1);
+                    }
+                    CHECK(d > 0, "editor (Cocoa): note %d made the plugin set parameter %d from %g to %g and report it, "
+                          "but after %d ms its pictures (%d,%d-%d,%d) still show the old value", pushed.note, pushed.param,
+                          pushed.from, pushed.to, ms, pushed.x0, pushed.y0, pushed.x1, pushed.y1);
+                    if (d > 0) { push_shown++; if (ms > push_ms) push_ms = ms; }
+                    push_end(pl, &pushed);
+                    turns(10);
+                    if (fabs(pl->e->getParamNormalized(pl->ctrl, (uint32_t)pushed.param) - pushed.from) < 1e-9) {
+                        d = differ_in(before, grab(child), backing, pushed.x0, pushed.y0, pushed.x1, pushed.y1);
+                        CHECK(d == 0, "editor (Cocoa): parameter %d is back at %g after note %d's release, but %ld pixels "
+                              "of its pictures still differ", pushed.param, pushed.from, pushed.note, d);
+                        push_back += d == 0;
+                    }
+                }
+                teardown(pl);
+            } else CHECK(!npushed, "editor (Cocoa): setup");
             /* A drag on the first knob, 60 skin pixels towards the far end of its range (DRAG_PX is 300 for a whole one):
              * begin, a perform per step that moves it, end. */
             if (t.dp >= 0) {
@@ -996,6 +1188,10 @@ static void test_cocoa(plug_t *pl, void *so, const char *so_path) {
     if (follow_ms >= 0) printf(", parameter %d changed through process() shown within %d ms", t.vp, follow_ms);
     else if (follow_ms == -2) printf(", parameter %d changed through process() not shown", t.vp);
     else printf(", no value readout on page 1");
+    if (push_found)
+        printf(", the pictures of %d of %d parameters the plugin set from a note redrew within %d ms (%d went back with "
+               "the value)", push_shown, push_found, push_ms, push_back);
+    else printf(npushed ? ", no note made the plugin set a picture's value" : ", no picture the plugin sets on page 1");
     if (dragged >= 0) printf(", a drag moved parameter %d from %g to %g in %d edits, a wheel notch to %g, 12 trackpad points "
                              "to %g", t.dp, drag_from, drag_to, dragged, wheel_line, wheel_px);
     else printf(", no knob on page 1");
@@ -1095,6 +1291,12 @@ int main(int argc, char **argv) {
     test_midi_cc(&pl);
     test_state(&pl);
     test_editor(&pl, h, shots);
+#if defined(HOST_X11) || defined(HOST_COCOA)
+    {   /* an editor: its pictures follow what the plugin sets */
+        void *pv = pl.e->createView(pl.ctrl, "editor");
+        if (pv) { VT(PlugViewVtbl, pv)->release(pv); test_pushed(&pl, h, argv[1]); }
+    }
+#endif
 #ifdef HOST_X11
     void *probe = pl.e->createView(pl.ctrl, "editor");   /* is there an editor? */
     if (probe) { VT(PlugViewVtbl, probe)->release(probe); test_window(&pl, argv[1]); }

@@ -152,8 +152,12 @@ the new size at once); `--shots` draws as on Linux.
 - **Skin.** `tools/desktop_skin.py` flattens `TUI.json` into `Contents/Resources/skin/desktop.skin`: one line per image,
   filmstrip, button, label and touch area, in drawing order. It copies the images next to it, and the build adds the
   Titillium Web fonts with their licence (SIL OFL). Items are drawn as `tools/studio.py preview` draws them:
-  - filmstrip frames
+  - filmstrip frames: knobs and sliders, and an `Image` of `imageType` `FilmStrip`, whose frame its handle's parameter
+    picks out of `numFrames` (a `film` item; Revoke's Lever, 25 frames on "Lever Drawn"). On the page itself, with no
+    handle, it shows its first frame
   - on/off button images
+  - `Indicator` lamps: the on image while the handle's parameter is option `indicatorId` of `numIndicatorsInGroup`, as a
+    button's is (a `lamp` item; it takes no touch). Revoke's type buttons are drawn by them, and its Roll zones
   - `IndexedEnabling` panels and popups
   - value labels, which show the engine's text; name labels show the engine's name for a `dynamic_name` parameter.
     Text wider than its label is fitted the way MPC fits a label: within a 5 px border on each side, squeezed
@@ -168,7 +172,10 @@ the new size at once); `--shots` draws as on Linux.
   `xy` item, in its place among the component's pictures: its puck image is drawn at X/Y, and it takes the touch (no
   other touch area is made for its component). It carries the Down parameter (from the component's `Mouse Down →
   Toggle Switch`, if any), X's and Y's, and which of them are on `ResetOnGestureEnd` (2026-12-07). A handle that a
-  component uses but whose remap leaves unbound, or a remap value the converter can't read, is printed as a warning. `tools/desktop_skin_test.py
+  component uses but whose remap leaves unbound, or a remap value the converter can't read, is printed as a warning.
+  Before 2026-12-07 a FilmStrip `Image` was drawn as a still picture (its whole strip squeezed into its bounds) and an
+  `Indicator` not at all; both are drawn from their values now, and redrawn when the plugin changes them (offline: Revoke's
+  Lever frame and 22 lamps, 2026-12-07; in a DAW: Revoke M1.D4). `tools/desktop_skin_test.py
   [<skin folder> ...]` tests these bindings, and checks each skin folder given for unbound handles.
 - **Pages.** MPC puts page tabs on its function keys; here a strip above the page holds them. The window is the page
   (1280 x 628) plus the 44 px strip, and resizes keeping that shape.
@@ -224,6 +231,12 @@ the new size at once); `--shots` draws as on Linux.
 - that a parameter set through `process()` survives `getState`/`setState` into a second instance
 - the editor: `createView`, the X11 platform type (on macOS: `NSView`, refused without a parent view), its size and the shape it keeps
   when resized
+- the pictures a plugin sets itself, with a window test built in (X11 or Cocoa): page 1's `film`, `btn` and `lamp` items
+  whose parameter no touch area or XYPad on the page writes (Revoke's Lever Drawn frame and its Selected and Roll zone
+  lamps). MIDI notes are played one at a time from 0 until the engine changes one of those parameters by itself and
+  `process()` reports it to the host (the push from `mpc_engine_changed`); page 1 drawn by `mpc_vst3_snapshot()` must then
+  differ. The note is let go and the search goes on for the others. On Revoke, 2026-12-07: note 36 Pulls the Lever (Lever
+  Drawn 0 to 8 of 24) and note 50 picks ECHO (Selected Release); a plugin with no such picture is reported, not failed
 - the editor in a real X11 window that is never mapped (nothing shows on screen), when `DISPLAY` is set:
   - a fake host frame supplies an `IRunLoop`
   - the test clicks a page tab, then a list option on that page
@@ -250,7 +263,11 @@ the new size at once); `--shots` draws as on Linux.
   content, then `onSize`): the child view must take the new size and the click, at 3/4 of the skin's coordinates, must
   land all the same. In the second round the view must show page 1 at the new size with no timer tick in between
   (1920 x 1008 at backing scale 2 for RMXXXL: identical to the snapshot at 1.5 on 2026-12-06; without the redraw in
-  `onSize` 49 % of the pixels differ), and again after growing back to full size. The first round also drives each XYPad on page 1 as the X11 test does,
+  `onSize` 49 % of the pixels differ), and again after growing back to full size. The first round also plays the notes
+  that make the plugin set its own pictures' values (above): with no other input, the open view must redraw those pictures
+  within 500 ms, in their own bounds, and once a value is back at the start, show them as before (Revoke, 2026-12-07: both
+  within one 10 ms turn; with the `film` items left out of the redraw check, the Lever's frame never redraws and the test
+  fails). The first round also drives each XYPad on page 1 as the X11 test does,
   with the same calls required, and ends it with a press on the last pad and `removed()` (Revoke's Lever and Roll strip,
   both on macOS and in the Linux container, 2026-12-07). `removed()` must take the child view away. Not covered: `acceptsFirstMouse:` (the test window never
   becomes key and the app never activates, so AppKit delivers the first click either way), natural scrolling, and trackpad

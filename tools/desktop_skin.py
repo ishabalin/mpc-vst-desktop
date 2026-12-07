@@ -15,8 +15,11 @@ option i (IndexedEnabling: when= panels, open popups). Parameters are the VST2 i
     size    w= h=                             the page, in MPC pixels (1280 x 628)
     tab     name=                             a page; the items after it belong to it
     img     x y w h src= [if=]                a still image
-    film    x y w h src= param= frames= [if=] a filmstrip frame chosen by the value (knobs, sliders, pictures)
+    film    x y w h src= param= frames= [if=] a filmstrip frame chosen by the value (knobs, sliders, and an Image
+                                              of imageType FilmStrip: numFrames frames, param -1 on the page itself)
     btn     x y w h on= off= param= id= n= [if=]   on/off image: on while the value is option id of n (n = 1: while on)
+    lamp    x y w h on= off= param= id= n= [if=]   an Indicator: drawn as a btn is, from indicatorId (id) and
+                                              numIndicatorsInGroup (n); it takes no touch
     label   x y w h param= kind=value|name text= just=l|c|r upper= colour=AARRGGBB size= style= [if=]
     hit     x y w h param= mode=radio|toggle|drag|pulse id= n= [if=]
                                               pulse: a click writes 1, then 0 (a ResetOnGestureEnd binding)
@@ -103,6 +106,12 @@ def convert(skin_dir, out_dir):
         images.add(name)
         return clean(name)
 
+    def image_item(geo, dd, p, cond):
+        """An Image: a still picture, or with imageType FilmStrip the frame parameter p picks (Revoke's Lever)."""
+        if dd.get("imageType") == "FilmStrip":
+            return "film\t%s\tsrc=%s\tparam=%d\tframes=%d%s" % (geo, img(dd["image"]), p, int(dd.get("numFrames") or 127), cond)
+        return "img\t%s\tsrc=%s%s" % (geo, img(dd["image"]), cond)
+
     for tab in t["tabs"]:
         page = tab["componentDefinition"] if "componentDefinition" in tab else defs[tab["componentName"]]
         if size is None:
@@ -118,7 +127,7 @@ def convert(skin_dir, out_dir):
             geo = "x=%d\ty=%d\tw=%d\th=%d" % (x, y, w, h)
             if cd["type"] == "Image":
                 if cd["data"].get("image"):
-                    lines.append("img\t%s\tsrc=%s%s" % (geo, img(cd["data"]["image"]), cond))
+                    lines.append(image_item(geo, cd["data"], -1, cond))   # on the page itself: no handle to bind
                 continue
             d = defs.get(cd["type"])
             if d is None:
@@ -146,7 +155,7 @@ def convert(skin_dir, out_dir):
                 dd = sd.get("data", {})
                 p = params.get(dd.get("handleName", "Data"), data_p)
                 if sd["type"] == "Image" and dd.get("image"):
-                    lines.append("img\t%s\tsrc=%s%s" % (sgeo, img(dd["image"]), cond))
+                    lines.append(image_item(sgeo, dd, p, cond))
                 elif sd["type"] == "Knob" and dd.get("filmStrip"):
                     has_knob = True
                     lines.append("film\t%s\tsrc=%s\tparam=%d\tframes=%d%s" % (sgeo, img(dd["filmStrip"]), p, int(dd.get("numFrames") or 127), cond))
@@ -156,6 +165,11 @@ def convert(skin_dir, out_dir):
                     if group is None:
                         group, btn_rect = (bid, n, p), (sx, sy, sw, sh)
                     lines.append("btn\t%s\ton=%s\toff=%s\tparam=%d\tid=%d\tn=%d%s" % (sgeo, img(on) if on else "", img(off) if off else "", p, bid, n, cond))
+                elif sd["type"] == "Indicator":   # a lamp: drawn, never touched (Revoke's type and zone lamps)
+                    on, off = dd.get("onImage") or "", dd.get("offImage") or ""
+                    lines.append("lamp\t%s\ton=%s\toff=%s\tparam=%d\tid=%d\tn=%d%s" % (
+                        sgeo, img(on) if on else "", img(off) if off else "", p, int(dd.get("indicatorId", 1)),
+                        int(dd.get("numIndicatorsInGroup", 1)), cond))
                 elif sd["type"] == "XYPad" and not d.get("ignoreMousePresses"):
                     xh, yh = dd.get("xPositionHandle"), dd.get("yPositionHandle")
                     flags = "".join(k for k, hd in (("d", down_act), ("x", xh), ("y", yh)) if hd in reset)

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Tests for tools/desktop_skin.py's bindings: plain `Parameter N`, `ResetOnGestureEnd/Parameter N` (a pulse) and a
-component's own `Down` handle on its Mouse Down action; and the `xy` item an XYPad becomes.
+component's own `Down` handle on its Mouse Down action; the `xy` item an XYPad becomes; and the pictures a plugin's
+own values draw: a FilmStrip `Image` becomes a `film` item, an `Indicator` a `lamp`.
 
     tools/desktop_skin_test.py [<skin folder> ...]
 
 The cases below build small TUI.json pages in the shapes Revoke's patched skin uses (Revoke docs/PARAMS.md, "The
 patched skin"). Each <skin folder> given (gen_vst.py's `build/skin/<vendor> - VST - <name>`, patched if the port patches
 it; Revoke's is `build/skin/310 Labs - VST - Revoke` after its build.sh) is converted too, and must leave no handle
-unbound: each touch-down on a ResetOnGestureEnd handle becomes one pulse hit, and each XYPad one `xy` item (no hit) with
-its Down, X and Y.
+unbound: each touch-down on a ResetOnGestureEnd handle becomes one pulse hit, each XYPad one `xy` item (no hit) with
+its Down, X and Y, each FilmStrip Image one `film` item and each Indicator one `lamp`, on their handles' parameters.
 """
 import json
 import os
@@ -121,7 +122,46 @@ class Convert(unittest.TestCase):
         self.assertEqual(items(lines, "xy"), [{"x": "1095", "y": "239", "w": "70", "h": "240", "src": "puck.png",
                                                "param": "39", "px": "40", "py": "41", "reset": "dxy"}])
         kinds = [l.split("\t")[0] for l in lines if l.split("\t")[0] in ("img", "film", "xy")]
-        self.assertEqual(kinds[-1], "xy")   # the puck over the FilmStrip (an img until M1.D3), in the definition's order
+        self.assertEqual(kinds, ["film", "xy"])   # the puck over the FilmStrip, in the definition's order
+        self.assertEqual(items(lines, "film"), [{"x": "1095", "y": "239", "w": "70", "h": "240", "src": "lever.png",
+                                                 "param": "42", "frames": "25"}])
+        self.assertEqual(unresolved, [])
+
+    def test_type_button_lamp(self):
+        """The Indicator under a type button: a lamp on its Lamp handle's parameter, lit at its indicatorId of n."""
+        lines, unresolved = convert(page({"T": TYPE_BTN}, [placed("T", [("Data", "ResetOnGestureEnd/Parameter 35"),
+                                                                         ("Lamp", "Parameter 38")])]))
+        self.assertEqual(items(lines, "lamp"), [{"x": "10", "y": "20", "w": "80", "h": "80", "on": "on.png",
+                                                 "off": "off.png", "param": "38", "id": "0", "n": "3"}])
+        self.assertEqual(items(lines, "btn"), [])
+        self.assertEqual(unresolved, [])
+
+    def test_roll_strip_zones(self):
+        """Revoke's Roll strip: a picture, zone lamps on Zone, and the XYPad over them, in that order; one xy, no hit."""
+        zone = lambda i: sub("Indicator", {"onImage": "z_on.png", "offImage": "z_off.png", "indicatorId": i,
+                                           "numIndicatorsInGroup": 3, "handleName": "Zone"}, "%d 0 50 80" % (50 * (i - 1)))
+        roll = {"actions": [mouse_down("Down")],
+                "componentsData": [sub("Image", {"imageType": "Regular", "image": "strip.png"}, "0 0 100 80"),
+                                   zone(1), zone(2),
+                                   sub("XYPad", {"xPositionHandle": "X", "yPositionHandle": "Y", "image": "puck.png"},
+                                       "0 0 100 80")]}
+        lines, unresolved = convert(page({"R": roll}, [placed("R", [
+            ("Data", "Parameter 31"), ("Down", "ResetOnGestureEnd/Parameter 31"), ("X", "ResetOnGestureEnd/Parameter 32"),
+            ("Y", "ResetOnGestureEnd/Parameter 33"), ("Zone", "Parameter 34")], "16 534 100 80")]))
+        self.assertEqual([l.split("\t")[0] for l in lines[3:]], ["img", "lamp", "lamp", "xy"])
+        self.assertEqual([(z["x"], z["param"], z["id"], z["n"]) for z in items(lines, "lamp")],
+                         [("16", "34", "1", "3"), ("66", "34", "2", "3")])
+        self.assertEqual(hits(lines), [])
+        self.assertEqual(unresolved, [])
+
+    def test_filmstrip_on_the_page(self):
+        """A FilmStrip Image placed on the page itself has no handle: its first frame (param -1)."""
+        tui = page({}, [])
+        tui["pageData"]["componentDefinitions"]["localComponentDefinitions"][0]["value"]["componentsData"] = [
+            sub("Image", {"imageType": "FilmStrip", "image": "digits.png", "numFrames": 10}, "5 5 20 30")]
+        lines, unresolved = convert(tui)
+        self.assertEqual(items(lines, "film"), [{"x": "5", "y": "5", "w": "20", "h": "30", "src": "digits.png",
+                                                 "param": "-1", "frames": "10"}])
         self.assertEqual(unresolved, [])
 
     def test_xy_without_down_or_reset(self):
@@ -179,7 +219,7 @@ class GivenSkins(unittest.TestCase):
                     tui = os.path.join(skin, "Plugin Skins", "TUI.json")
                 t = json.loads(read(tui))["pageData"]
                 defs = {d["key"]: d["value"] for d in t["componentDefinitions"]["localComponentDefinitions"]}
-                pulses, pads, n_res = [], [], 0
+                pulses, pads, n_res, films, lamps = [], [], 0, [], []
                 for tab in t["tabs"]:
                     pg = tab["componentDefinition"] if "componentDefinition" in tab else defs[tab["componentName"]]
                     for c in pg["componentsData"]:
@@ -192,6 +232,19 @@ class GivenSkins(unittest.TestCase):
                         down = [a.get("handleName") or "Data" for a in d.get("actions", [])
                                 if (a["onAction"], a["handler"]) == ("Mouse Down", "Toggle Switch")]
                         xy = [s for s in d["componentsData"] if s["componentData"]["type"] == "XYPad"]
+                        for s in d["componentsData"]:
+                            sd, (sx, sy, sw, sh) = s["componentData"], desktop_skin.rect(s["bounds"])
+                            dd = sd.get("data", {})
+                            sp = str(params.get(dd.get("handleName", "Data"), params.get("Data", -1)))
+                            sgeo = (str(int(geo["x"]) + sx), str(int(geo["y"]) + sy), str(sw), str(sh), sp)
+                            if s["bounds"].get("whenVisible") == "WhenFocussed":
+                                continue
+                            if sd["type"] == "Image" and dd.get("imageType") == "FilmStrip" and dd.get("image"):
+                                films.append(sgeo + (str(dd.get("numFrames") or 127),))
+                            elif sd["type"] == "Knob" and dd.get("filmStrip"):
+                                films.append(sgeo + (str(dd.get("numFrames") or 127),))
+                            elif sd["type"] == "Indicator":
+                                lamps.append(sgeo + (str(dd.get("indicatorId")), str(dd.get("numIndicatorsInGroup"))))
                         if xy:
                             dd = xy[0]["componentData"]["data"]
                             pads.append(dict(geo, param=str(params[down[0]]) if down else "-1",
@@ -208,8 +261,14 @@ class GivenSkins(unittest.TestCase):
                 keys = ("x", "y", "w", "h", "param", "px", "py")
                 xys = items(read(os.path.join(out, "desktop.skin")).splitlines(), "xy")
                 self.assertEqual(sorted(tuple(x[k] for k in keys) for x in xys), sorted(tuple(p[k] for k in keys) for p in pads))
-                print("\n%s: %d pages, %d ResetOnGestureEnd bindings, %d pulse hits, %d XYPads, all bound"
-                      % (os.path.basename(skin), tabs, n_res, len(have), len(pads)), file=sys.stderr)
+                lines = read(os.path.join(out, "desktop.skin")).splitlines()
+                self.assertEqual(sorted(tuple(f[k] for k in ("x", "y", "w", "h", "param", "frames"))
+                                        for f in items(lines, "film") if f["param"] != "-1"), sorted(films))
+                self.assertEqual(sorted(tuple(l[k] for k in ("x", "y", "w", "h", "param", "id", "n"))
+                                        for l in items(lines, "lamp")), sorted(lamps))
+                print("\n%s: %d pages, %d ResetOnGestureEnd bindings, %d pulse hits, %d XYPads, %d filmstrips (knobs and "
+                      "pictures), %d lamps, all bound" % (os.path.basename(skin), tabs, n_res, len(have), len(pads),
+                                                          len(films), len(lamps)), file=sys.stderr)
 
 
 if __name__ == "__main__":
