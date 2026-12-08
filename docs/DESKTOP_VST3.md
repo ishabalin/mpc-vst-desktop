@@ -83,13 +83,24 @@ bend parameters), so its parameters appear in Live's device panel and automation
 being moved in the skin. Live 11.3.43 loaded the bundle and passed sound on 2026-12-05, before the editor existed. The
 editor was not tried in Live 11.
 
+**Revoke in the same Live 12.4.16 (2026-12-07):** the owner played Revoke (43 parameters, so all of them show in Live's
+device panel without Configure) and it passes:
+
+- the Lever XYPad with the mouse: a press Pulls, a drag up Pulls deeper, a release Returns
+- MIDI notes from a MIDI track routed to the plugin: the Lever (36-38, held), Panic (39) and the Release types (49-51)
+- pulse buttons fire once per click, and the `Indicator` lamps and the Lever's FilmStrip `Image` follow the plugin's
+  pushed values
+
+Steinberg's `validator` gave Revoke 47 passed, 0 failed. Revoke's Panic and X-PAD hits have no lamp or pressed look,
+by Revoke's design: they draw only their off picture.
+
 What is not done:
 
 - **Homebrew at run time.** The bundle links Homebrew's `libcairo` and `libfreetype`, so it runs only on a Mac that has
   them; static cairo and FreeType would remove that.
 - **arm64 only, ad hoc signed.** No universal binary, no Developer ID signature or notarization: fine on the Mac that
   built it, not for handing out.
-- **One port in a DAW.** Only RMXXXL has been tried in Live; other ports are covered by the offline test only.
+- **Two ports in a DAW.** Only RMXXXL and Revoke have been tried in Live; other ports are covered by the offline test only.
 - Moving the editor between a Retina and a 1x screen (`viewDidChangeBackingProperties`) has not been checked in a DAW.
 
 ## How it maps onto VST3
@@ -175,7 +186,7 @@ the new size at once); `--shots` draws as on Linux.
   component uses but whose remap leaves unbound, or a remap value the converter can't read, is printed as a warning.
   Before 2026-12-07 a FilmStrip `Image` was drawn as a still picture (its whole strip squeezed into its bounds) and an
   `Indicator` not at all; both are drawn from their values now, and redrawn when the plugin changes them (offline: Revoke's
-  Lever frame and 22 lamps, 2026-12-07; in a DAW: Revoke M1.D4). `tools/desktop_skin_test.py
+  Lever frame and 22 lamps, 2026-12-07; in Live 12: Revoke, 2026-12-07). `tools/desktop_skin_test.py
   [<skin folder> ...]` tests these bindings, and checks each skin folder given for unbound handles.
 - **Pages.** MPC puts page tabs on its function keys; here a strip above the page holds them. The window is the page
   (1280 x 628) plus the 44 px strip, and resizes keeping that shape.
