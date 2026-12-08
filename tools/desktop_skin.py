@@ -16,10 +16,14 @@ option i (IndexedEnabling: when= panels, open popups). Parameters are the VST2 i
     tab     name=                             a page; the items after it belong to it
     img     x y w h src= [if=]                a still image
     film    x y w h src= param= frames= [if=] a filmstrip frame chosen by the value (knobs, sliders, and an Image
-                                              of imageType FilmStrip: numFrames frames, param -1 on the page itself)
+                                              of imageType FilmStrip: numFrames frames, param -1 on the page itself).
+                                              It takes no touch: a FilmStrip Image in a touch-down pulse control is
+                                              drawn over the control's picture, and the control's hit keeps the touch
     btn     x y w h on= off= param= id= n= [if=]   on/off image: on while the value is option id of n (n = 1: while on)
     lamp    x y w h on= off= param= id= n= [if=]   an Indicator: drawn as a btn is, from indicatorId (id) and
-                                              numIndicatorsInGroup (n); it takes no touch
+                                              numIndicatorsInGroup (n); it takes no touch. Revoke's skin has none since
+                                              its 0.1.4: an Indicator didn't light on the device, and its lamps are
+                                              FilmStrip Images
     label   x y w h param= kind=value|name text= just=l|c|r upper= colour=AARRGGBB size= style= [if=]
     hit     x y w h param= mode=radio|toggle|drag|pulse id= n= [if=]
                                               pulse: a click writes 1, then 0 (a ResetOnGestureEnd binding)
@@ -32,6 +36,11 @@ or an action gives) to `Parameter N`, or to `ResetOnGestureEnd/Parameter N`. MPC
 the gesture ends, so a Mouse Down -> Toggle Switch on it is a pulse: 1 at touch-down, then 0 (Revoke's type buttons and
 its XYPads' Down handle; Revoke docs/PARAMS.md). A component with an XYPad gets no hit: its `xy` item takes the press,
 and writes Down, X and Y together, as MPC does (wrapper/vst3_editor.c, xy_press).
+
+Items are written in each component definition's order, so a sub-component drawn later lies over the ones before it:
+Revoke's type button is its off picture (`img`), then its lamp strip (`film`, on its Lamp handle's parameter), then the
+pulse `hit`; its Roll strip is the strip's picture, 5 zone strips (on Zone), then the `xy`; its Lever is the FilmStrip
+(on Drawn), then the `xy`.
 """
 import json
 import os
@@ -165,7 +174,7 @@ def convert(skin_dir, out_dir):
                     if group is None:
                         group, btn_rect = (bid, n, p), (sx, sy, sw, sh)
                     lines.append("btn\t%s\ton=%s\toff=%s\tparam=%d\tid=%d\tn=%d%s" % (sgeo, img(on) if on else "", img(off) if off else "", p, bid, n, cond))
-                elif sd["type"] == "Indicator":   # a lamp: drawn, never touched (Revoke's type and zone lamps)
+                elif sd["type"] == "Indicator":   # a lamp: drawn, never touched (Revoke's lamps were these until 0.1.4)
                     on, off = dd.get("onImage") or "", dd.get("offImage") or ""
                     lines.append("lamp\t%s\ton=%s\toff=%s\tparam=%d\tid=%d\tn=%d%s" % (
                         sgeo, img(on) if on else "", img(off) if off else "", p, int(dd.get("indicatorId", 1)),

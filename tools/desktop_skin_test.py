@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for tools/desktop_skin.py's bindings: plain `Parameter N`, `ResetOnGestureEnd/Parameter N` (a pulse) and a
 component's own `Down` handle on its Mouse Down action; the `xy` item an XYPad becomes; and the pictures a plugin's
-own values draw: a FilmStrip `Image` becomes a `film` item, an `Indicator` a `lamp`.
+own values draw: a FilmStrip `Image` becomes a `film` item (Revoke's lamp strips and Lever), an `Indicator` a `lamp`.
 
     tools/desktop_skin_test.py [<skin folder> ...]
 
@@ -10,7 +10,11 @@ patched skin"). Each <skin folder> given (gen_vst.py's `build/skin/<vendor> - VS
 it; Revoke's is `build/skin/310 Labs - VST - Revoke` after its build.sh) is converted too, and must leave no handle
 unbound: each touch-down on a ResetOnGestureEnd handle becomes one pulse hit, each XYPad one `xy` item (no hit) with
 its Down, X and Y, each FilmStrip Image one `film` item and each Indicator one `lamp`, on their handles' parameters.
+In each component, a FilmStrip Image is drawn over the pictures before it and under its touch (the `hit` or `xy` comes
+last). Revoke's skin (0.1.4 on) must have its 23 strips (the Lever, 17 type lamps, 5 Roll zones) and no `lamp`.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -47,11 +51,16 @@ def page(defs, comps):
                          "tabs": [{"tabName": "P", "componentName": "P|P", "initialSize": "0 0 1280 628"}]}}
 
 
-# Revoke's shapes: a type button drawn by an Indicator lamp, a Lever (FilmStrip under an XYPad), a plain Button.
+# Revoke's shapes (0.1.4 on): a type button (its off picture, a lamp FilmStrip over it, a pulse), a Lever (FilmStrip
+# under an XYPad), a plain Button; and an Indicator lamp, Revoke's lamp until 0.1.4 and still a skin's to use.
 TYPE_BTN = {"actions": [mouse_down(), {"onAction": "Enter Pressed", "handler": "Toggle Switch", "handleName": "Data"}],
             "componentsData": [sub("Focus", {}, when="WhenFocussed"),
-                               sub("Indicator", {"onImage": "on.png", "offImage": "off.png", "indicatorId": 0,
-                                                 "numIndicatorsInGroup": 3, "handleName": "Lamp"})]}
+                               sub("Image", {"imageType": "Regular", "image": "off.png"}),
+                               sub("Image", {"imageType": "FilmStrip", "image": "lamp.png", "numFrames": 3,
+                                             "handleName": "Lamp"})]}
+INDICATOR_BTN = {"actions": [mouse_down()],
+                 "componentsData": [sub("Indicator", {"onImage": "on.png", "offImage": "off.png", "indicatorId": 0,
+                                                      "numIndicatorsInGroup": 3, "handleName": "Lamp"})]}
 HIT_BTN = {"actions": [mouse_down()], "componentsData": [sub("Image", {"image": "kick.png"})]}
 LEVER = {"actions": [mouse_down("Down")],
          "componentsData": [sub("Image", {"imageType": "FilmStrip", "image": "lever.png", "numFrames": 25,
@@ -82,6 +91,11 @@ def items(lines, kind):
 
 def hits(lines):
     return items(lines, "hit")
+
+
+def kinds(lines):
+    """The kinds of the drawn and touched items after the header (mpcskin, size, tab), in file order."""
+    return [l.split("\t")[0] for l in lines[3:]]
 
 
 class Remap(unittest.TestCase):
@@ -127,19 +141,33 @@ class Convert(unittest.TestCase):
                                                  "param": "42", "frames": "25"}])
         self.assertEqual(unresolved, [])
 
-    def test_type_button_lamp(self):
-        """The Indicator under a type button: a lamp on its Lamp handle's parameter, lit at its indicatorId of n."""
+    def test_type_button_lamp_strip(self):
+        """A type button: its off picture, its lamp strip over it on the Lamp handle's parameter, then the pulse, which
+        keeps the touch (the strip takes none)."""
         lines, unresolved = convert(page({"T": TYPE_BTN}, [placed("T", [("Data", "ResetOnGestureEnd/Parameter 35"),
                                                                          ("Lamp", "Parameter 38")])]))
+        self.assertEqual(kinds(lines), ["img", "film", "hit"])
+        self.assertEqual(items(lines, "img"), [{"x": "10", "y": "20", "w": "80", "h": "80", "src": "off.png"}])
+        self.assertEqual(items(lines, "film"), [{"x": "10", "y": "20", "w": "80", "h": "80", "src": "lamp.png",
+                                                 "param": "38", "frames": "3"}])
+        self.assertEqual([(h["param"], h["mode"]) for h in hits(lines)], [("35", "pulse")])
+        self.assertEqual(unresolved, [])
+
+    def test_indicator_lamp(self):
+        """An Indicator: a lamp on its handle's parameter, lit at its indicatorId of n; the pulse keeps the touch."""
+        lines, unresolved = convert(page({"T": INDICATOR_BTN}, [placed("T", [("Data", "ResetOnGestureEnd/Parameter 35"),
+                                                                              ("Lamp", "Parameter 38")])]))
+        self.assertEqual(kinds(lines), ["lamp", "hit"])
         self.assertEqual(items(lines, "lamp"), [{"x": "10", "y": "20", "w": "80", "h": "80", "on": "on.png",
                                                  "off": "off.png", "param": "38", "id": "0", "n": "3"}])
-        self.assertEqual(items(lines, "btn"), [])
+        self.assertEqual([(h["param"], h["mode"]) for h in hits(lines)], [("35", "pulse")])
         self.assertEqual(unresolved, [])
 
     def test_roll_strip_zones(self):
-        """Revoke's Roll strip: a picture, zone lamps on Zone, and the XYPad over them, in that order; one xy, no hit."""
-        zone = lambda i: sub("Indicator", {"onImage": "z_on.png", "offImage": "z_off.png", "indicatorId": i,
-                                           "numIndicatorsInGroup": 3, "handleName": "Zone"}, "%d 0 50 80" % (50 * (i - 1)))
+        """Revoke's Roll strip: a picture, zone lamp strips on Zone, and the XYPad over them, in that order; one xy, no
+        hit."""
+        zone = lambda i: sub("Image", {"imageType": "FilmStrip", "image": "zone%d.png" % i, "numFrames": 3,
+                                       "handleName": "Zone"}, "%d 0 50 80" % (50 * (i - 1)))
         roll = {"actions": [mouse_down("Down")],
                 "componentsData": [sub("Image", {"imageType": "Regular", "image": "strip.png"}, "0 0 100 80"),
                                    zone(1), zone(2),
@@ -148,9 +176,9 @@ class Convert(unittest.TestCase):
         lines, unresolved = convert(page({"R": roll}, [placed("R", [
             ("Data", "Parameter 31"), ("Down", "ResetOnGestureEnd/Parameter 31"), ("X", "ResetOnGestureEnd/Parameter 32"),
             ("Y", "ResetOnGestureEnd/Parameter 33"), ("Zone", "Parameter 34")], "16 534 100 80")]))
-        self.assertEqual([l.split("\t")[0] for l in lines[3:]], ["img", "lamp", "lamp", "xy"])
-        self.assertEqual([(z["x"], z["param"], z["id"], z["n"]) for z in items(lines, "lamp")],
-                         [("16", "34", "1", "3"), ("66", "34", "2", "3")])
+        self.assertEqual(kinds(lines), ["img", "film", "film", "xy"])
+        self.assertEqual([(z["x"], z["src"], z["param"], z["frames"]) for z in items(lines, "film")],
+                         [("16", "zone1.png", "34", "3"), ("66", "zone2.png", "34", "3")])
         self.assertEqual(hits(lines), [])
         self.assertEqual(unresolved, [])
 
@@ -266,9 +294,52 @@ class GivenSkins(unittest.TestCase):
                                         for f in items(lines, "film") if f["param"] != "-1"), sorted(films))
                 self.assertEqual(sorted(tuple(l[k] for k in ("x", "y", "w", "h", "param", "id", "n"))
                                         for l in items(lines, "lamp")), sorted(lamps))
+                shapes = self.strip_order(defs, t)
+                if "Revoke" in os.path.basename(skin):
+                    self.assertEqual(sorted(shapes.items()), sorted({
+                        ("img", "film", "hit"): 17,                  # the types: off picture, lamp strip, pulse
+                        ("img", "film", "film", "film", "film", "film", "xy"): 1,   # the Roll strip and its 5 zones
+                        ("film", "xy"): 1}.items()))                 # the Lever
+                    self.assertEqual(sum(k.count("film") * n for k, n in shapes.items()), 23)
+                    self.assertEqual(lamps, [])
+                    self.assertEqual(items(lines, "lamp"), [])
                 print("\n%s: %d pages, %d ResetOnGestureEnd bindings, %d pulse hits, %d XYPads, %d filmstrips (knobs and "
-                      "pictures), %d lamps, all bound" % (os.path.basename(skin), tabs, n_res, len(have), len(pads),
-                                                          len(films), len(lamps)), file=sys.stderr)
+                      "pictures; %d FilmStrip Images in %d components), %d lamps, all bound" % (
+                          os.path.basename(skin), tabs, n_res, len(have), len(pads), len(films),
+                          sum(k.count("film") * n for k, n in shapes.items()), sum(shapes.values()), len(lamps)),
+                      file=sys.stderr)
+
+    def strip_order(self, defs, t):
+        """Each component with a FilmStrip Image, converted alone: the strips lie over the pictures drawn before them
+        and its touch (hit or xy) comes after them all. Returns {its items' kinds: how many components have them}."""
+        shapes = {}
+        for tab in t["tabs"]:
+            pg = tab["componentDefinition"] if "componentDefinition" in tab else defs[tab["componentName"]]
+            for c in pg["componentsData"]:
+                d = defs.get(c["componentData"]["type"])
+                if d is None or not any(s["componentData"]["type"] == "Image" and
+                                        s["componentData"].get("data", {}).get("imageType") == "FilmStrip"
+                                        for s in d["componentsData"]):
+                    continue
+                with contextlib.redirect_stderr(io.StringIO()):   # its pictures aren't copied: no warnings
+                    one, _ = convert(page(defs, [c]))
+                body = kinds(one)
+                fields = [dict(f.split("=", 1) for f in l.split("\t")[1:]) for l in one[3:]]
+                who = c["componentData"].get("name") or c["componentData"]["type"]
+                touch = [i for i, x in enumerate(body) if x in ("hit", "xy")]
+                for i, x in enumerate(body):
+                    if x != "film":
+                        continue
+                    self.assertTrue(all(j > i for j in touch), "%s: a strip drawn over its touch" % who)
+                    f = fields[i]
+                    under = [g for g, y in zip(fields[:i], body[:i]) if y == "img"]
+                    inside = lambda g: (int(g["x"]) <= int(f["x"]) and int(g["y"]) <= int(f["y"]) and
+                                        int(f["x"]) + int(f["w"]) <= int(g["x"]) + int(g["w"]) and
+                                        int(f["y"]) + int(f["h"]) <= int(g["y"]) + int(g["h"]))
+                    self.assertTrue(not under or any(inside(g) for g in under),
+                                    "%s: the strip %s isn't over a picture drawn before it" % (who, f["src"]))
+                shapes[tuple(body)] = shapes.get(tuple(body), 0) + 1
+        return shapes
 
 
 if __name__ == "__main__":

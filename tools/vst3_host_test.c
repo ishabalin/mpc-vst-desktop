@@ -18,7 +18,8 @@
  * pictures on page 1 the plugin sets itself must be drawn anew when a MIDI note makes it set them (test_pushed; in the
  * Cocoa window also live, in their bounds). --shots <dir>
  * renders every skin page as the editor would draw it now (after the audio and MIDI tests, so readouts show something) to
- * <dir>/page<N>.png. Exit status 0 = all passed. */
+ * <dir>/page<N>.png, and page 1 while each such note is held to <dir>/push<note>.png (Revoke: push36.png, the Lever
+ * Pulled; push50.png, the ECHO lamp lit). Exit status 0 = all passed. */
 #include "vst3_abi.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -697,13 +698,15 @@ typedef int (*snap_fn)(void *component, int tab, double scale, const char *png);
 #include <unistd.h>
 /* ---- a picture the plugin sets itself ----
  * Page 1's film, btn and lamp items that are always shown and whose parameter no touch area or XYPad on the page writes:
- * values only the plugin changes (Revoke's Lever Drawn frame, its Selected and Roll zone lamps). push_find() plays MIDI
+ * values only the plugin changes (Revoke's Lever Drawn frame, and its Selected and Roll zone lamp strips: FilmStrip
+ * Images over a type's picture since its 0.1.4). push_find() plays MIDI
  * notes one at a time from a given one (a note-on, then a few blocks; a note-off when nothing moved) until the engine
  * changes one of those parameters by itself and process() reports it to the host (outputParameterChanges: the wrapper's
  * push, from mpc_engine_changed); the note is left held, and push_end() lets it go and marks the parameter done. Then
  * the search goes on from the next note, for the parameters not done yet (Revoke: note 36 Pulls the Lever, which sets
- * Lever Drawn; note 50 picks the Release type ECHO, which sets Selected Release). The pictures of each parameter found
- * must change: in the snapshot (test_pushed) and in the open view (test_cocoa). */
+ * Lever Drawn; note 50 picks the Release type ECHO, which sets Selected Release and so the frame of the three Release lamp
+ * strips). The pictures of each parameter found must change: in the snapshot (test_pushed) and in the open view
+ * (test_cocoa). */
 #define MAX_PUSH 64
 #define PUSH_BLOCKS 4
 typedef struct {
@@ -809,8 +812,9 @@ static int same_file(const char *a, const char *b) {   /* 1 if both read and are
 }
 
 /* The snapshot (mpc_vst3_snapshot: the editor's drawing) of page 1 must change when the plugin sets one of its pictures'
- * values by itself, and is reported back to as it was once the note is let go. */
-static void test_pushed(plug_t *pl, void *so, const char *so_path) {
+ * values by itself, and is reported back to as it was once the note is let go. With shots, page 1 is also drawn while
+ * the note is held, to <shots>/push<note>.png, to check by eye. */
+static void test_pushed(plug_t *pl, void *so, const char *so_path, const char *shots) {
     snap_fn snap = (snap_fn)dlsym(so, "mpc_vst3_snapshot");
     push_t t;
     if (!snap || !push_items(so_path, &t)) { printf("pushed pictures: none on page 1\n"); return; }
@@ -824,6 +828,11 @@ static void test_pushed(plug_t *pl, void *so, const char *so_path) {
     int found = 0;
     for (int first = 0; snap(pl->comp, 0, 1, a) && push_find(pl, &t, first); first = t.note + 1, found++) {
         int changed = snap(pl->comp, 0, 1, b) && !same_file(a, b);
+        if (shots) {   /* the page while the note is still held */
+            char keep[1024];
+            snprintf(keep, sizeof keep, "%s/push%d.png", shots, t.note);
+            CHECK(snap(pl->comp, 0, 1, keep), "pushed pictures: could not draw %s", keep);
+        }
         push_end(pl, &t);
         int back = snap(pl->comp, 0, 1, c) && same_file(a, c);
         CHECK(changed, "pushed pictures: note %d made the plugin set parameter %d from %g to %g and report it, but page 1 "
@@ -1294,7 +1303,7 @@ int main(int argc, char **argv) {
 #if defined(HOST_X11) || defined(HOST_COCOA)
     {   /* an editor: its pictures follow what the plugin sets */
         void *pv = pl.e->createView(pl.ctrl, "editor");
-        if (pv) { VT(PlugViewVtbl, pv)->release(pv); test_pushed(&pl, h, argv[1]); }
+        if (pv) { VT(PlugViewVtbl, pv)->release(pv); test_pushed(&pl, h, argv[1], shots); }
     }
 #endif
 #ifdef HOST_X11
